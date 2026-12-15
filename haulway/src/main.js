@@ -13,6 +13,21 @@ import { Sky } from './sky.js';
 import { MapView } from './minimap.js';
 import { unlockAudio, updateAudio, sfx, isMuted, setMuted, getVolume, setVolume } from './audio.js';
 import { clamp, lerp, wrapAngle, fmtMoney, fmtDist, fmtClock, fmtDuration, TAU } from './util.js';
+import {
+  initFx,
+  updateFx,
+  shake,
+  applyShake,
+  hitFlash,
+  speedVignette,
+  burstSparks,
+  dust,
+  exhaust,
+  moneySnap,
+  moneyTick,
+  countUp,
+  motionReduced,
+} from './fx.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -178,6 +193,7 @@ async function boot() {
   traffic.target = Math.round(traffic.target * Number(settings.traffic));
   mapView = new MapView(net);
   truck = new Truck(scene, {});
+  initFx(scene);
   scene.add(new THREE.AmbientLight('#ffffff', 0.08));
   await step('Ready', 100);
   if (DEV)
@@ -213,9 +229,7 @@ function showTitle() {
   $('touch').classList.add('hidden');
   const s = loadSave();
   $('continueBtn').classList.toggle('hidden', !s);
-  $('saveInfo').textContent = s
-    ? `Saved career: ${fmtMoney(s.money)} · level ${levelFromXp(s.xp)} · ${s.stats.deliveries} deliveries`
-    : '';
+  $('saveInfo').innerHTML = s ? `<b>${fmtMoney(s.money)}</b>Level ${levelFromXp(s.xp)}` : '';
   truck.detachTrailer();
   truck.setCabView(false);
   const home = net.nodes[3].yard;
@@ -298,6 +312,7 @@ function startGame(s) {
   G.navTimer = 0;
   G.offers = null;
   show(null);
+  moneySnap(s.money);
   $('hud').classList.remove('hidden');
   $('touch').classList.toggle('hidden', !mobile);
   if (!s.job && s.stats.deliveries === 0) {
@@ -319,7 +334,10 @@ function toast(text, kind = '', ms = 3500) {
   el.textContent = text;
   box.appendChild(el);
   while (box.children.length > 4) box.firstChild.remove();
-  setTimeout(() => el.remove(), ms);
+  setTimeout(() => {
+    el.classList.add('out');
+    setTimeout(() => el.remove(), 220);
+  }, ms);
 }
 function fadeDo(fn) {
   $('fade').classList.add('on');
@@ -609,18 +627,67 @@ function deliver(perfect) {
   clearMarker();
   truck.detachTrailer();
   G.navTimer = 0;
-  sfx('cash');
-  $('resTitle').textContent = res.late ? 'Delivered (late)' : 'Delivered!';
-  $('resSub').textContent = `${job.cargoName} · ${net.nodes[job.from].name} → ${net.nodes[job.to].name}`;
-  $('resLines').innerHTML =
-    res.lines.map(([k, v]) => `<tr><td>${k}</td><td class="${v < 0 ? 'neg' : ''}">${fmtMoney(v)}</td></tr>`).join('') +
-    `<tr class="total"><td>Total</td><td>${fmtMoney(res.total)}</td></tr>`;
   const after = levelFromXp(save.xp);
-  $('resXp').textContent = `+${res.xp} XP` + (after > before ? ` · Level up! You are now level ${after}` : '');
+  showWaybill(job, res, before, after);
   G.state = 'result';
   show('result');
   writeSave();
 }
+
+// the delivery note: pay lines appear one by one, the total counts up, then the stamp comes down
+let wbTimers = [],
+  wbCancel = null;
+function showWaybill(job, res, before, after) {
+  for (const t of wbTimers) clearTimeout(t);
+  wbTimers = [];
+  if (wbCancel) wbCancel();
+  const later = (ms, fn) => wbTimers.push(setTimeout(fn, motionReduced() ? 0 : ms));
+  const xpFrac = (xp, l) => (xp - xpForLevel(l)) / (xpForLevel(l + 1) - xpForLevel(l));
+  $('resNo').textContent = 'No. ' + String(save.stats.deliveries).padStart(4, '0');
+  $('resCargo').textContent = `${job.cargoName}, ${job.weight} t`;
+  $('resSub').textContent = `${net.nodes[job.from].name} to ${net.nodes[job.to].name}`;
+  const stamp = $('resStamp');
+  stamp.textContent = res.late ? 'Late' : 'Delivered';
+  stamp.className = res.late ? 'late' : '';
+  $('resLines').innerHTML =
+    res.lines
+      .map(
+        ([k, v], i) => `<tr style="--i:${i}"><td>${k}</td><td class="${v < 0 ? 'neg' : ''}">${fmtMoney(v)}</td></tr>`,
+      )
+      .join('') + `<tr class="total" style="--i:${res.lines.length}"><td>Total</td><td id="resTotal">€0</td></tr>`;
+  $('resXp').textContent = `+${res.xp} XP`;
+  $('resLevel').classList.add('hidden');
+  const bar = $('resXpBar');
+  bar.style.transition = 'none';
+  bar.style.width = xpFrac(save.xp - res.xp, before) * 100 + '%';
+  const tCount = 250 + res.lines.length * 140 + 200;
+  later(tCount, () => {
+    wbCancel = countUp($('resTotal'), res.total, 700, fmtMoney, () => {
+      sfx('cash');
+      later(120, () => {
+        stamp.classList.add('on');
+        sfx('hitch');
+        const wb = $('waybill');
+        wb.classList.remove('thud');
+        void wb.offsetWidth;
+        wb.classList.add('thud');
+        bar.style.transition = '';
+        bar.style.width = (after > before ? 100 : xpFrac(save.xp, after) * 100) + '%';
+        if (after > before)
+          later(800, () => {
+            $('resLevel').textContent = `Level up: you are now level ${after}`;
+            $('resLevel').classList.remove('hidden');
+            sfx('job');
+          });
+      });
+    });
+  });
+}
+// a soft click for menu buttons (the yard tabs make their own)
+addEventListener('pointerdown', (e) => {
+  const b = e.target.closest && e.target.closest('.screen button');
+  if (b && !b.disabled && !b.closest('.tabs')) sfx('click');
+});
 $('resOk').onclick = () => {
   show(null);
   G.state = 'drive';
@@ -842,9 +909,9 @@ function navInstruction() {
 }
 function navIconSvg(ins) {
   if (ins.arrive)
-    return `<svg viewBox="-20 -20 40 40"><circle r="15" fill="#ffb02e"/><path d="M-3 -9v18M-3 -9l11 4-11 4" stroke="#1a1206" stroke-width="3" fill="#1a1206"/></svg>`;
+    return `<svg viewBox="-20 -20 40 40"><circle r="15" fill="#fff"/><path d="M-3 -9v18M-3 -9l11 4-11 4" stroke="#1d4f9c" stroke-width="3" fill="#1d4f9c"/></svg>`;
   if (ins.uturn)
-    return `<svg viewBox="-20 -20 40 40"><path d="M6 16V-2a8 8 0 0 0-16 0v6" stroke="#ffb02e" stroke-width="4.5" fill="none"/><path d="M-15 2l5 9 5-9z" fill="#ffb02e"/></svg>`;
+    return `<svg viewBox="-20 -20 40 40"><path d="M6 16V-2a8 8 0 0 0-16 0v6" stroke="#fff" stroke-width="4.5" fill="none"/><path d="M-15 2l5 9 5-9z" fill="#fff"/></svg>`;
   const t = ins.turn ?? Math.PI;
   const ex = Math.sin(t),
     ey = Math.cos(t);
@@ -854,10 +921,10 @@ function navIconSvg(ins) {
     by = ey * 8;
   const px = -ey,
     py = ex;
-  return `<svg viewBox="-20 -20 40 40"><circle r="8" stroke="#fff" stroke-width="3.5" fill="none" opacity=".55"/>
-    <path d="M0 20V8" stroke="#fff" stroke-width="4.5" opacity=".55"/>
-    <path d="M${bx} ${by}L${ax * 0.78} ${ay * 0.78}" stroke="#ffb02e" stroke-width="4.5"/>
-    <path d="M${ax} ${ay}L${ax * 0.6 + px * 5} ${ay * 0.6 + py * 5}L${ax * 0.6 - px * 5} ${ay * 0.6 - py * 5}z" fill="#ffb02e"/>
+  return `<svg viewBox="-20 -20 40 40"><circle r="8" stroke="#fff" stroke-width="3.5" fill="none" opacity=".45"/>
+    <path d="M0 20V8" stroke="#fff" stroke-width="4.5" opacity=".45"/>
+    <path d="M${bx} ${by}L${ax * 0.78} ${ay * 0.78}" stroke="#fff" stroke-width="4.5"/>
+    <path d="M${ax} ${ay}L${ax * 0.6 + px * 5} ${ay * 0.6 + py * 5}L${ax * 0.6 - px * 5} ${ay * 0.6 - py * 5}z" fill="#fff"/>
     ${ins.num ? `<text x="0" y="3.5" font-size="10" font-weight="800" fill="#fff" text-anchor="middle">${ins.num}</text>` : ''}</svg>`;
 }
 
@@ -927,7 +994,9 @@ function loop(now) {
     handleActions();
     if (driving) simulate(dt);
     driveCamera(dt);
+    applyShake(camera, dt);
   }
+  updateFx(dt);
   // world animation
   const nightK = sky.update(
     save ? save.time % 1440 : 9.5 * 60,
@@ -1063,6 +1132,7 @@ function simulate(dt) {
   };
   // step the truck by exactly this frame's time (split into small steps), so it moves in time with
   // the frame: fixed 1/60 s steps gave some frames two steps and some none, which looked like judder
+  const prevShift = truck.shift;
   const n = Math.ceil(dt / MAX_STEP - 1e-6);
   for (let k = 0; k < n; k++) truck.update(dt / n, inp, world);
   traffic.update(dt, truck, sky.night);
@@ -1078,14 +1148,29 @@ function simulate(dt) {
     if (ev === 'airbrake') sfx('airbrake');
     else if (ev.type === 'crash') {
       sfx('crash', ev.impact);
+      impactFx(ev.impact);
       if (ev.impact > 4) toast(`Crash! Truck damage ${Math.round(truck.damage * 100)}%`, 'bad');
     } else if (ev.type === 'hitcar') {
       sfx('crash', 5);
+      impactFx(5);
       fine(300, 'Collision with a vehicle');
     }
   }
   truck.events.length = 0;
   if (truck.shift > 0.38) sfx('shift');
+  // a puff of exhaust on every gear change under load, and dust from the tyres off the road
+  if (truck.shift > prevShift + 0.05 && truck.throttle > 0.3) {
+    truckPoint(-1.0, 4.15, 2.55);
+    exhaust(tmpV.x, tmpV.y, tmpV.z, truck.fwdX * truck.v, truck.fwdZ * truck.v);
+  }
+  if (truck.offroad && Math.abs(truck.v) > 3) {
+    G.dustAcc = (G.dustAcc || 0) + dt * Math.min(30, Math.abs(truck.v) * 1.5);
+    while (G.dustAcc > 1) {
+      G.dustAcc--;
+      truckPoint(Math.random() < 0.5 ? -1.1 : 1.1, 0.2, -0.6);
+      dust(tmpV.x, tmpV.y, tmpV.z, truck.fwdX * truck.v, truck.fwdZ * truck.v);
+    }
+  }
 
   // speed cameras
   for (const cam of scen.cameras) {
@@ -1130,6 +1215,23 @@ function simulate(dt) {
   if (G.saveTimer > 15) {
     G.saveTimer = 0;
     writeSave();
+  }
+}
+
+// a point on the truck, in its own coordinates (x right, y up, z forward), into tmpV in the world
+function truckPoint(x, y, z) {
+  const root = truck.model.root;
+  root.updateMatrixWorld();
+  return tmpV.set(x, y, z).applyMatrix4(root.matrixWorld);
+}
+// a hit: the camera shakes, the screen edges flash red and sparks fly off the front corner
+function impactFx(impact) {
+  shake(clamp(impact * 0.07, 0.15, 0.8));
+  hitFlash(clamp(impact * 0.08, 0.2, 0.75));
+  // from both front corners, so the spray shows around the cab from the chase camera
+  for (const side of [-1.3, 1.3]) {
+    truckPoint(side, 1.4, 4.9);
+    burstSparks(tmpV.x, tmpV.y, tmpV.z, impact * 0.6);
   }
 }
 
@@ -1269,7 +1371,15 @@ function updateHud(dt) {
   G.lastLimit = lim;
   setText('limitNo', String(lim));
   setCls('speed', 'over', kmh > lim + 5);
-  setText('gear', t.gear < 0 ? 'R' : t.v === 0 && t.throttle < 0.05 ? 'N' : String(t.gear));
+  const gear = t.gear < 0 ? 'R' : t.v === 0 && t.throttle < 0.05 ? 'N' : String(t.gear);
+  if (hudCache.gear !== undefined && hudCache.gear !== gear) {
+    const g = $('gear');
+    g.classList.remove('bump');
+    void g.offsetWidth;
+    g.classList.add('bump');
+  }
+  setText('gear', gear);
+  speedVignette(G.fovK);
   setW('rpmBar', (t.rpm - 500) / 1700);
   setText('rpmNo', Math.round(t.rpm / 10) * 10 + ' rpm');
   const blink = Math.floor(performance.now() / 385) % 2 === 0;
@@ -1284,7 +1394,7 @@ function updateHud(dt) {
   setW('fuelBar', t.fuel / TANK);
   setCls('fuelBar', 'low', t.fuel < TANK * 0.15);
   setW('dmgBar', t.damage);
-  setText('money', fmtMoney(save.money));
+  setText('money', moneyTick(save.money, dt, fmtMoney));
   setText('clock', fmtClock(save.time));
   setText('dayNo', 'Day ' + (Math.floor(save.time / 1440) + 1));
   const lvl = levelFromXp(save.xp);
@@ -1324,6 +1434,7 @@ function updateHud(dt) {
   setCls('tAct', 'hidden', !(showPrompt && c.act) || !mobile);
   if (showPrompt) {
     setText('promptText', c.text);
+    setCls('prompt', 'perfect', c.perfect);
     setCls('promptKey', 'hidden', !c.act);
   }
   miniTimer -= dt;

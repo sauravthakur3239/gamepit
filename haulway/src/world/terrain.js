@@ -101,8 +101,8 @@ export class Terrain {
       h = this.h;
     const col = new Float32Array(V * V * 3),
       nor = new Float32Array(V * V * 3);
-    const grassA = new THREE.Color('#5c8a3a'),
-      grassB = new THREE.Color('#7f9a45'),
+    const grassA = new THREE.Color('#577f37'),
+      grassB = new THREE.Color('#7d9248'),
       field = new THREE.Color('#a99a4e');
     const rock = new THREE.Color('#7a7368'),
       snow = new THREE.Color('#eef2f5'),

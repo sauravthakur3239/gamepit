@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#0e1310" />
+    <meta name="theme-color" content="#1d4f9c" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta
@@ -16,29 +16,33 @@
     <title>Haulway</title>
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='18' width='36' height='26' rx='3' fill='%23a3e635'/%3E%3Cpath d='M42 26h10l8 9v9H42z' fill='%23a3e635'/%3E%3Ccircle cx='16' cy='48' r='6' fill='%23111'/%3E%3Ccircle cx='50' cy='48' r='6' fill='%23111'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='18' width='36' height='26' rx='3' fill='%231d4f9c'/%3E%3Cpath d='M42 26h10l8 9v9H42z' fill='%23ffaa1c'/%3E%3Ccircle cx='16' cy='48' r='6' fill='%23111'/%3E%3Ccircle cx='50' cy='48' r='6' fill='%23111'/%3E%3C/svg%3E"
     />
+    <link rel="preload" href="fonts/barlow-condensed-800.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
     <canvas id="game"></canvas>
+    <div id="vignette"></div>
+    <div id="hitFlash"></div>
     <div id="rearcam" class="hidden"><span>REAR CAMERA</span></div>
 
     <!-- HUD -->
     <div id="hud" class="hidden">
-      <div id="jobCard" class="glass hidden">
+      <div id="jobCard" class="hidden">
         <div class="jc-top"><span id="jcCargo"></span><span id="jcWeight"></span></div>
         <div class="jc-route"><span id="jcFrom"></span> → <b id="jcTo"></b></div>
         <div class="jc-row"><span id="jcDist"></span><span id="jcTime"></span></div>
         <div class="jc-dmg">Cargo damage <b id="jcDmg">0%</b></div>
       </div>
-      <div id="noJob" class="glass hidden">
+      <div id="noJob" class="hidden">
         No job yet. Drive to a <b>freight yard</b> (the flag on your GPS) to pick one.
       </div>
 
       <div id="topRight">
-        <div class="glass tr-box">
+        <div class="tr-box">
           <div id="money">€0</div>
+          <div id="moneyFx"></div>
           <div class="tr-sub"><span id="clock">08:00</span> · <span id="dayNo">Day 1</span></div>
           <div class="lvl">
             <span id="lvlNo">Lv 1</span>
@@ -51,7 +55,7 @@
       <div id="toasts"></div>
 
       <div id="navBox">
-        <div id="navInstr" class="glass hidden">
+        <div id="navInstr" class="hidden">
           <div id="navIcon"></div>
           <div>
             <div id="navDist"></div>
@@ -61,10 +65,10 @@
         <canvas id="mini" width="220" height="220"></canvas>
       </div>
 
-      <div id="dash" class="glass">
+      <div id="dash">
         <div class="d-left">
           <div id="limitSign"><span id="limitNo">90</span></div>
-          <div id="cruiseInd" class="pill hidden">CRUISE <b id="cruiseNo"></b></div>
+          <div id="cruiseInd" class="pill hidden">Cruise <b id="cruiseNo"></b></div>
         </div>
         <div class="d-main">
           <div class="spd"><span id="speed">0</span><small>km/h</small></div>
@@ -73,20 +77,28 @@
             <span id="rpmNo">600 rpm</span>
           </div>
           <div class="inds">
-            <span id="indL" class="ind">◀</span>
-            <span id="gear" class="gear">N</span>
-            <span id="indR" class="ind">▶</span>
-            <span id="lightInd" class="ind small">💡</span>
-            <span id="pbInd" class="ind small pb">P</span>
+            <span id="indL" class="ind" title="Left indicator"
+              ><svg viewBox="0 0 24 16"><path d="M0 8 10 0v5h14v6H10v5z" /></svg
+            ></span>
+            <span id="lightInd" class="ind lamp" title="Headlights"
+              ><svg viewBox="0 0 24 16">
+                <path d="M9 1C4 1 2 4.5 2 8s2 7 7 7c2 0 3-3 3-7S11 1 9 1z" />
+                <path d="M14 3h9M14 6.3h9M14 9.7h9M14 13h9" stroke-width="2" /></svg
+            ></span>
+            <span id="pbInd" class="ind pb" title="Parking brake">(P)</span>
+            <span id="indR" class="ind" title="Right indicator"
+              ><svg viewBox="0 0 24 16"><path d="M24 8 14 0v5H0v6h14v5z" /></svg
+            ></span>
           </div>
         </div>
+        <div class="d-gear"><span id="gear" class="gear">N</span><small>gear</small></div>
         <div class="d-bars">
           <div class="mbar">
-            <span>⛽</span>
+            <span>Fuel</span>
             <div class="bar"><i id="fuelBar"></i></div>
           </div>
           <div class="mbar">
-            <span>🔧</span>
+            <span>Wear</span>
             <div class="bar dmg"><i id="dmgBar"></i></div>
           </div>
         </div>
@@ -122,23 +134,30 @@
 
     <!-- screens -->
     <div id="loading" class="screen">
-      <div class="panel center">
-        <h1 class="logo"><span>HAUL</span>WAY</h1>
+      <div class="sign hung">
+        <h1 class="logo">HAULWAY</h1>
         <p id="loadText">Building the countryside…</p>
         <div class="bar big"><i id="loadBar"></i></div>
       </div>
     </div>
 
     <div id="title" class="screen hidden">
-      <div class="panel center">
-        <h1 class="logo"><span>HAUL</span>WAY</h1>
+      <div class="sign hung">
+        <h1 class="logo">HAULWAY</h1>
         <p class="tag">Long roads. Heavy loads. Your own trucking company.</p>
-        <button id="continueBtn" class="big hidden">CONTINUE</button>
-        <button id="newBtn" class="big">NEW CAREER</button>
-        <div class="row">
-          <button id="helpBtn" class="small">Controls</button><button id="settingsBtn" class="small">Settings</button>
+        <div class="dests">
+          <button id="continueBtn" class="dest primary hidden">
+            <svg class="arr" viewBox="0 0 24 24"><path d="M12 1 3 11h6v12h6V11h6z" /></svg>
+            <span class="d-name">Continue career</span><span id="saveInfo" class="d-meta"></span>
+          </button>
+          <button id="newBtn" class="dest">
+            <svg class="arr" viewBox="0 0 24 24"><path d="M22 2 9 3.5l4 4L2 18.5 5.5 22l11-11 4 4z" /></svg>
+            <span class="d-name">New career</span>
+          </button>
         </div>
-        <p id="saveInfo" class="muted"></p>
+        <div class="sign-foot">
+          <button id="helpBtn" class="plate">Controls</button><button id="settingsBtn" class="plate">Settings</button>
+        </div>
       </div>
     </div>
 
@@ -283,27 +302,37 @@
     </div>
 
     <div id="pause" class="screen hidden">
-      <div class="panel center">
+      <div class="sign hung">
         <h2>Paused</h2>
-        <button id="resumeBtn" class="big">RESUME</button>
-        <div class="col">
-          <button id="pHelp" class="small">Controls</button>
-          <button id="pSettings" class="small">Settings</button>
-          <button id="pReset" class="small">Truck stuck? Tow to the road</button>
-          <button id="pAbandon" class="small hidden">Abandon job</button>
-          <button id="pSound" class="small">Sound: on</button>
-          <button id="pTitle" class="small">Save and quit to title</button>
+        <div class="dests">
+          <button id="resumeBtn" class="dest primary">
+            <svg class="arr" viewBox="0 0 24 24"><path d="M12 1 3 11h6v12h6V11h6z" /></svg>
+            <span class="d-name">Resume driving</span>
+          </button>
+          <button id="pReset" class="dest">Truck stuck? Tow to the road</button>
+          <button id="pAbandon" class="dest hidden">Abandon job</button>
+          <button id="pTitle" class="dest">Save and quit to title</button>
+        </div>
+        <div class="sign-foot">
+          <button id="pHelp" class="plate">Controls</button><button id="pSettings" class="plate">Settings</button
+          ><button id="pSound" class="plate">Sound: on</button>
         </div>
       </div>
     </div>
 
     <div id="result" class="screen hidden">
-      <div class="panel center">
-        <h2 id="resTitle">Delivered!</h2>
-        <p id="resSub" class="muted"></p>
+      <div class="waybill" id="waybill">
+        <div class="wb-head"><span>Delivery note</span><span id="resNo"></span></div>
+        <h2 id="resCargo"></h2>
+        <p id="resSub"></p>
+        <div id="resStamp">Delivered</div>
         <table id="resLines"></table>
-        <p id="resXp"></p>
-        <button id="resOk" class="big">CONTINUE</button>
+        <div class="wb-xp">
+          <div class="bar"><i id="resXpBar"></i></div>
+          <span id="resXp"></span>
+        </div>
+        <div id="resLevel" class="hidden"></div>
+        <button id="resOk" class="big">Continue</button>
       </div>
     </div>
 

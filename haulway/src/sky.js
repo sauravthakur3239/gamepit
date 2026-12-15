@@ -6,11 +6,11 @@ import { clamp, lerp, smoothstep } from './util.js';
 const KEYS = [
   [0, '#050914', '#121a2c', '#8aa0ff', 0.12, 0.28],
   [5, '#0a1226', '#2a2c44', '#8aa0ff', 0.12, 0.3],
-  [6.2, '#3a5a8c', '#f2a36b', '#ffb070', 0.9, 0.55],
-  [8, '#4f86c6', '#bcd6ea', '#fff0d8', 2.4, 0.95],
-  [13, '#3f7fcf', '#c4dcef', '#ffffff', 3.0, 1.05],
-  [17.5, '#4a7bbd', '#d9c9a8', '#ffe2b0', 2.3, 0.9],
-  [19.3, '#2d3f6e', '#f08a5a', '#ff9a5c', 0.9, 0.55],
+  [6.2, '#35558a', '#f09a5e', '#ffa860', 0.9, 0.5],
+  [8, '#3f7bc4', '#cfd3cf', '#ffe6c4', 2.4, 0.85],
+  [13, '#2f6dc2', '#b3cde4', '#fff6e6', 2.9, 0.92],
+  [17.5, '#3c70b8', '#e0c597', '#ffd9a0', 2.4, 0.82],
+  [19.3, '#2a3a6a', '#f07e4c', '#ff9050', 0.95, 0.5],
   [20.6, '#0c1430', '#33304a', '#8aa0ff', 0.14, 0.32],
   [24, '#050914', '#121a2c', '#8aa0ff', 0.12, 0.28],
 ];
@@ -130,7 +130,7 @@ export class Sky {
     this.sun.intensity = sunI;
     this.hemi.intensity = amb;
     this.hemi.color.copy(zen).lerp(WHITE, 0.5);
-    this.hemi.groundColor.set('#4a4a38').multiplyScalar(0.5 + amb * 0.5);
+    this.hemi.groundColor.set('#4d4434').multiplyScalar(0.5 + amb * 0.5);
     this.scene.fog.color.copy(hor);
     this.scene.fog.far = fogFar * (1 - this.night * 0.35);
     this.scene.fog.near = this.scene.fog.far * 0.12;
