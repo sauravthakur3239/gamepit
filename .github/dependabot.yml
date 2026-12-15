@@ -7,6 +7,10 @@ updates:
     groups:
       dependencies:
         patterns: ['*']
+    ignore:
+      # 0.x minor releases of esbuild are breaking (0.28 dropped the safari14 target the games build for)
+      - dependency-name: esbuild
+        update-types: ['version-update:semver-minor']
   - package-ecosystem: github-actions
     directory: /
     schedule:
