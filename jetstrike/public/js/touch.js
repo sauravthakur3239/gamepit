@@ -3,6 +3,8 @@
 //   left stick  = move; push up or diagonally to jet that way; push hard in the air to jet any way
 //   right stick = aim; push to the edge to fire; quick tap = one shot
 // Buttons push one-shot "edges" into Input (grenade, reload, ...) or hold flags (scope, scores).
+// Sizes come from the screen (shorter side) and the player's size settings, so the same layout
+// fits a small 16:9 phone, a tall 20:9 Android and an iPhone with a notch.
 
 const ACTIONS = [
   // id, label, kind
@@ -12,14 +14,29 @@ const ACTIONS = [
   ['reload', '⟳', 'edge'],
   ['melee', '👊', 'edge'],
   ['grenade', '💣', 'edge'],
+  ['nade', '⇵', 'edge'], // switch grenade type
 ];
+// Where each action sits around the right stick's resting spot. The inner ring holds the
+// always-there buttons; the outer ring holds the ones that come and go, in the gaps between them.
+// slot = steps round the ring from straight left, going up (one step = one button plus the gap).
+const RING = {
+  melee: [0, 0],
+  reload: [0, 1],
+  grenade: [0, 2],
+  swap: [0, 3],
+  pickup: [1, 0.5],
+  zoom: [1, 1.5],
+  nade: [1, 2.5],
+};
 const TOP = [
   ['score', '🏆', 'hold'],
   ['chat', '💬', 'tap'],
+  ['arcade', '☰', 'tap'], // only inside the arcade's player (see arcade/public/play.js)
   ['menu', '⏸', 'edge'],
 ];
+const GAP = 8; // minimum space between two buttons, and between a button and the stick
 import { controls } from './controls.js';
-import { safe } from './compat.js';
+import { safe, readSafeArea } from './compat.js';
 
 const TAP_MS = 220,
   TAP_PX = 12;
@@ -31,6 +48,7 @@ const capture = (el, e) => {
     /* pointer already gone */
   }
 };
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 export class TouchControls {
   constructor(input) {
@@ -44,6 +62,7 @@ export class TouchControls {
     this.tapFire = false;
     this.visible = false;
     this.state = {};
+    this.arcade = null; // the arcade player's origin, once it agreed to let us show its ☰
     this.build();
     const markTouch = (e) => {
       if (e.pointerType !== 'touch') return;
@@ -59,6 +78,11 @@ export class TouchControls {
       document.body.classList.add('touch');
       input.device = 'touch';
     }
+    // a notification, an edge swipe or an app switch can swallow a finger's pointerup:
+    // let go of everything rather than leave a stick or button stuck down
+    addEventListener('blur', () => this.reset());
+    document.addEventListener('visibilitychange', () => document.hidden && this.reset());
+    this.linkArcade();
   }
 
   blankStick() {
@@ -67,7 +91,7 @@ export class TouchControls {
 
   // stick radius: scales with the screen, then by the player's "Stick size" setting
   radius() {
-    return Math.max(46, Math.min(78, Math.min(innerWidth, innerHeight) * 0.15)) * controls.feel.touchStick;
+    return clamp(Math.min(innerWidth, innerHeight) * 0.14, 44, 76) * controls.feel.touchStick;
   }
 
   build() {
@@ -109,6 +133,7 @@ export class TouchControls {
       };
       b.addEventListener('pointerup', up);
       b.addEventListener('pointercancel', up);
+      b.addEventListener('lostpointercapture', up);
       b.addEventListener('contextmenu', (e) => e.preventDefault());
       // 'tap' buttons act on the click itself: iOS only opens the keyboard from inside a real tap
       if (kind === 'tap')
@@ -121,17 +146,8 @@ export class TouchControls {
     };
     ACTIONS.forEach((a) => make(root.querySelector('.tbtns'), a));
     TOP.forEach((a) => make(root.querySelector('.ttop'), a));
-    // small grenade-type cycle button tucked onto the grenade button
-    const cyc = document.createElement('button');
-    cyc.type = 'button';
-    cyc.className = 'tcycle';
-    cyc.textContent = '⇵';
-    cyc.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.input.edges.add('nade');
-    });
-    this.btn.grenade.appendChild(cyc);
+    this.btn.arcade.classList.add('hidden');
+    this.btn.arcade.setAttribute('aria-label', 'Arcade menu');
 
     this.bindStick(this.els.lz, this.left, this.els.ls, false);
     this.bindStick(this.els.rz, this.right, this.els.rs, true);
@@ -165,8 +181,8 @@ export class TouchControls {
       st.t0 = performance.now();
       st.moved = 0;
       // the stick appears under the thumb (kept fully on screen)
-      st.ox = Math.max(r + 6, Math.min(innerWidth - r - 6, e.clientX));
-      st.oy = Math.max(r + 6, Math.min(innerHeight - r - 6, e.clientY));
+      st.ox = clamp(e.clientX, r + 6, innerWidth - r - 6);
+      st.oy = clamp(e.clientY, r + 6, innerHeight - r - 6);
       this.placeStick(el, st.ox, st.oy, true);
       move(e);
     });
@@ -178,12 +194,19 @@ export class TouchControls {
     });
     const end = (e) => {
       if (e.pointerId !== st.id) return;
-      if (isRight && controls.feel.tapFire && performance.now() - st.t0 < TAP_MS && st.moved < TAP_PX)
+      if (
+        e.type === 'pointerup' &&
+        isRight &&
+        controls.feel.tapFire &&
+        performance.now() - st.t0 < TAP_MS &&
+        st.moved < TAP_PX
+      )
         this.tapFire = true;
       this.releaseStick(st, el);
     };
     zone.addEventListener('pointerup', end);
     zone.addEventListener('pointercancel', end);
+    zone.addEventListener('lostpointercapture', end);
   }
 
   releaseStick(st, el) {
@@ -202,25 +225,51 @@ export class TouchControls {
     el.classList.toggle('held', held);
   }
 
-  // resting spots (faint) so players can see where the sticks live
+  // Resting spots (faint) so players can see where the sticks live, and the action buttons
+  // laid out in rings around the right stick's resting spot, clear of each other and of the stick.
   placeIdle() {
-    const r = this.radius(),
-      y = innerHeight - r - Math.max(18, innerHeight * 0.06);
-    if (this.left.id === null) this.placeStick(this.els.ls, safe.l + r + Math.max(24, innerWidth * 0.06), y, false);
-    if (this.right.id === null)
-      this.placeStick(this.els.rs, innerWidth - safe.r - r - Math.max(24, innerWidth * 0.2), y, false);
-    const base = Math.max(46, Math.min(78, Math.min(innerWidth, innerHeight) * 0.15));
-    this.tbtn = Math.round(Math.max(42, Math.min(58, base * 0.78)) * controls.feel.touchBtn);
-    this.root.style.setProperty('--tbtn', this.tbtn + 'px');
+    readSafeArea(); // this can run before the game's own resize handler has read the new insets
+    const W = innerWidth,
+      H = innerHeight,
+      short = Math.min(W, H);
+    const r = this.radius();
+    // buttons: at least 44 px to hit with a thumb, whatever the size setting
+    const b = (this.tbtn = Math.round(Math.max(44, clamp(short * 0.125, 44, 58) * controls.feel.touchBtn)));
+    const mb = safe.b + Math.max(12, H * 0.045);
+    const ly = H - mb - r;
+    if (this.left.id === null) this.placeStick(this.els.ls, safe.l + r + Math.max(20, W * 0.05), ly, false);
+    const cx = W - safe.r - r - Math.max(16, W * 0.03),
+      cy = ly;
+    if (this.right.id === null) this.placeStick(this.els.rs, cx, cy, false);
+
+    const a1 = r + GAP + b / 2,
+      a2 = a1 + b + GAP,
+      step = 2 * Math.asin(Math.min(1, (b + GAP) / (2 * a1)));
+    let left = W,
+      top = H;
+    for (const [id, [ring, slot]] of Object.entries(RING)) {
+      const rad = ring ? a2 : a1,
+        ang = Math.PI + slot * step; // straight left, then up and round
+      const x = cx + Math.cos(ang) * rad,
+        y = cy + Math.sin(ang) * rad;
+      const el = this.btn[id];
+      el.style.left = x - b / 2 + 'px';
+      el.style.top = y - b / 2 + 'px';
+      left = Math.min(left, x - b / 2);
+      top = Math.min(top, y - b / 2);
+    }
+    this.cluster = { left, top };
+    this.root.style.setProperty('--tbtn', b + 'px');
     this.root.style.setProperty('--tui', controls.feel.touchAlpha);
   }
 
-  // screen space the buttons take (CSS px from the safe-area edge), so the HUD can stay clear of them
-  get buttonColumnWidth() {
-    return 10 + 2 * (this.tbtn || 50) + 9;
-  }
+  // screen space the controls take (CSS px), so the canvas HUD can stay clear of them
   get topRowWidth() {
-    return 10 + 3 * 44 + 2 * 8;
+    const n = TOP.filter(([id]) => !this.btn[id].classList.contains('hidden')).length;
+    return 10 + n * 44 + (n - 1) * 8;
+  }
+  get topRowBottom() {
+    return 8 + 44;
   }
 
   reset() {
@@ -237,6 +286,26 @@ export class TouchControls {
     this.visible = on;
     this.root.classList.toggle('hidden', !on);
     if (!on) this.reset();
+    this.tellArcade();
+  }
+
+  // Inside the arcade's full-screen player its floating ☰ would sit on top of this HUD.
+  // If the player agrees, the ☰ moves into our top bar while the touch controls are up.
+  linkArcade() {
+    if (parent === window) return;
+    addEventListener('message', (e) => {
+      if (e.source !== parent || e.data?.type !== 'arcade:menu-ok') return;
+      this.arcade = e.origin;
+      this.btn.arcade.classList.remove('hidden');
+      this.tellArcade();
+    });
+    parent.postMessage({ type: 'arcade:menu-request' }, '*'); // carries nothing private
+  }
+  tellArcade() {
+    if (this.arcade) parent.postMessage({ type: 'arcade:menu-button', hidden: this.visible }, this.arcade);
+  }
+  onArcade() {
+    if (this.arcade) parent.postMessage({ type: 'arcade:open-menu' }, this.arcade);
   }
 
   // per-frame HUD hints; only touches the DOM when something changed
@@ -251,12 +320,14 @@ export class TouchControls {
       this.els.rs.classList.toggle('firing', v),
     );
     set('scope', st.scope, (v) => this.btn.zoom.classList.toggle('hidden', !v));
-    // only there when a weapon is in reach, so the button column stays small the rest of the time
+    // only there when a weapon is in reach, so the screen stays clear the rest of the time
     set('pick', st.canPickup, (v) => this.btn.pickup.classList.toggle('hidden', !v));
     set('reload', st.needReload, (v) => this.btn.reload.classList.toggle('hot', v));
     set('nades', st.nadeText, (v) => {
       this.btn.grenade.querySelector('i').textContent = v;
     });
     set('swap', st.hasSwap, (v) => this.btn.swap.classList.toggle('dim', !v));
+    // while dead the buttons fade back so the death card can be read across the screen
+    set('dead', !!st.dead, (v) => this.root.classList.toggle('tdead', v));
   }
 }

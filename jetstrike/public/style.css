@@ -58,6 +58,8 @@ html,
 body {
   margin: 0;
   height: 100%;
+  height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: var(--deep);
   color: var(--paint);
@@ -76,6 +78,9 @@ canvas {
   height: 100%;
   cursor: none;
   touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 body.show-cursor canvas {
   cursor: default;
@@ -786,6 +791,7 @@ button.big.padfocus {
 #touch {
   position: fixed;
   inset: 0;
+  overscroll-behavior: none;
   z-index: 4;
   touch-action: none;
   user-select: none;
@@ -854,36 +860,21 @@ button.big.padfocus {
   background: rgba(255, 90, 60, 0.55);
   border-color: var(--amber);
 }
+/* action buttons sit in rings around the right stick's resting spot; touch.js places each one */
 .tbtns {
   position: absolute;
-  right: calc(10px + var(--sa-r));
-  top: calc(64px + var(--sa-t));
-  display: grid;
-  grid-template-columns: repeat(2, var(--tbtn));
-  /* fixed slots: a button that comes and goes (scope, pick up) never moves the others */
-  grid-template-areas:
-    'swap reload'
-    'grenade melee'
-    'zoom pickup';
-  gap: 9px;
+  inset: 0;
+  pointer-events: none;
 }
-.t-swap {
-  grid-area: swap;
+.tbtns .tbtn {
+  position: absolute;
+  pointer-events: auto;
+  transition:
+    opacity 0.2s,
+    transform 0.08s;
 }
-.t-reload {
-  grid-area: reload;
-}
-.t-grenade {
-  grid-area: grenade;
-}
-.t-melee {
-  grid-area: melee;
-}
-.t-zoom {
-  grid-area: zoom;
-}
-.t-pickup {
-  grid-area: pickup;
+#touch.tdead .tbtns {
+  opacity: 0.25;
 }
 /* pick up only shows when a weapon is in reach: make it hard to miss */
 .tbtns .t-pickup {
@@ -904,6 +895,9 @@ button.big.padfocus {
   width: 44px;
   height: 44px;
   font-size: 18px;
+}
+.ttop .t-arcade {
+  font-size: 20px;
 }
 .tbtn {
   position: relative;
@@ -939,10 +933,11 @@ button.big.padfocus {
 .tbtn.dim {
   opacity: calc(var(--tui, 1) * 0.35);
 }
+/* count badge: tucked inside the button's corner so it never reaches a neighbour */
 .tbtn i {
   position: absolute;
-  right: -3px;
-  bottom: -3px;
+  right: -2px;
+  top: -2px;
   min-width: 17px;
   height: 17px;
   padding: 0 4px;
@@ -955,17 +950,8 @@ button.big.padfocus {
 .tbtn i:empty {
   display: none;
 }
-.tcycle {
-  position: absolute;
-  left: -10px;
-  bottom: -6px;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border-radius: 50%;
-  font-size: 13px;
-  background: rgba(12, 18, 28, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.35);
+.t-nade span {
+  font-size: 0.85em;
 }
 @keyframes tpulse {
   50% {
@@ -997,6 +983,17 @@ button.big.padfocus {
   font-size: 54px;
   display: inline-block;
   animation: trot 1.6s ease-in-out infinite;
+}
+#rotate strong {
+  font-family: var(--font-display);
+  font-size: 34px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--amber);
+}
+#rotate small {
+  font-size: 16px;
+  color: var(--muted);
 }
 @keyframes trot {
   50% {

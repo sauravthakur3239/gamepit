@@ -2083,6 +2083,7 @@ function frame(nowMs) {
       needReload: !!ts && ts.mag === 0 && ts.reserve !== 0 && !me.reloadEnd,
       canPickup: me.alive && nearPickup() !== null,
       nadeText: String(me.nades[me.nadeSel] || 0),
+      dead: !me.alive,
     });
   }
   me.meleeT = Math.max(0, me.meleeT - dt);
@@ -2476,15 +2477,22 @@ function drawHUD(inp, chx, chy, scale, cx, cy) {
   const key = (action, touchLbl) =>
     compact && touchLbl ? touchLbl : bindLabel(action, pad ? 'pad' : 'kbm', fam) || '—';
   // after a match only the results matter: the scoreboard takes over the screen
-  const mmBottom = ended ? 14 : drawMinimap(cx, cy, scale, compact);
   const s = me.slots[me.cur],
     o = me.slots[1 - me.cur];
+  // touch on a short (landscape phone) screen: minimap and status panel shrink together,
+  // so there is always open space between them and the left thumbstick
+  const hk = compact ? Math.max(0.78, Math.min(1, H / 470)) : 1;
+  ctx.save();
+  ctx.scale(hk, hk);
+  const mmBottom = ended ? 14 : drawMinimap(cx, cy, scale, compact);
   // touch: health/ammo don't matter while dead, and the panel would sit under the death message
   let statusBottom = mmBottom;
-  if (ended) {
-    /* no status panels */
-  } else if (compact) {
-    if (me.alive) statusBottom = drawCompactStatus(me, s, o, t, mmBottom + 8);
+  if (!ended && compact && me.alive) statusBottom = drawCompactStatus(me, s, o, t, mmBottom + 8);
+  ctx.restore();
+  statusBottom *= hk;
+  if (!ended) mmRight *= hk;
+  if (ended || compact) {
+    /* touch status is drawn above; no status panels after a match */
   } else {
     drawVitals(me, t, H);
     if (s) drawWeaponPlate(me, s, o, t, W, H, key);
@@ -2563,7 +2571,7 @@ function drawHUD(inp, chx, chy, scale, cx, cy) {
     }
   }
 
-  if (deathCard) drawDeathCard(me, t, W, H, compact);
+  if (deathCard) drawDeathCard(me, t, W, H);
 
   if (input.needsLockClick && !G.paused) {
     ctx.textAlign = 'center';
@@ -2820,9 +2828,10 @@ function drawTeamTimer(W, mm, ss) {
 function drawKillFeed(t, W, compact) {
   ctx.textAlign = 'right';
   ctx.font = `700 ${compact ? 13 : 14}px ${FU}`;
-  let ky = settings.fps ? 172 : compact ? 76 : 32;
-  // touch: short entries, to the left of the button column
-  const feedRight = compact ? W - touch.buttonColumnWidth - 8 : W;
+  // touch: top right, just under the button bar (the action buttons live down by the right stick)
+  let ky = settings.fps ? 172 : compact ? touch.topRowBottom + 22 : 32;
+  // touch: short entries, flush with the right edge
+  const feedRight = compact ? W + 6 : W;
   const feed = G.feed.filter((f) => t - f.t <= 6);
   for (const f of compact ? feed.slice(-2) : feed) {
     const wn = CAUSE_NAMES[f.w] || WEAPONS[f.w]?.name || f.w;
@@ -2964,7 +2973,7 @@ function drawPrompt(cx, y, k, text) {
 const DEATH_UP = 56; // the death card's top edge above the screen's middle, before scaling
 const deathK = (H) => Math.max(0.7, Math.min(1, H / 560)); // short (landscape phone) screens get a smaller card
 // while dead: a dark band naming who got you and with what, and a respawn bar
-function drawDeathCard(me, t, W, H, compact) {
+function drawDeathCard(me, t, W, H) {
   ctx.fillStyle = 'rgba(0,0,0,0.25)';
   ctx.fillRect(-safe.l, -safe.t, innerWidth, innerHeight);
   const byOther = me.killer && me.killer !== G.id;
@@ -3001,7 +3010,7 @@ function drawDeathCard(me, t, W, H, compact) {
   ctx.fillStyle = HUD.muted;
   ctx.fillText(head, 0, y0 + 28);
   // touch: keep it between the minimap side and the button column
-  const room = (compact ? W - 2 * (touch.buttonColumnWidth + 16) : W - 40) / dk;
+  const room = (W - 40) / dk; // touch: the action buttons fade back while you're dead
   let fs = Math.round(54 * Math.max(0.6, Math.min(1, W / 760)));
   ctx.font = `900 ${fs}px ${FD}`;
   const tw = ctx.measureText(name).width;

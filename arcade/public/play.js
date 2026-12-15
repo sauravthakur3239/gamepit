@@ -140,6 +140,22 @@ function snap() {
   }
   place(pos.side === 'left' ? m + sa.l : innerWidth - w - m - sa.r, y);
 }
+// A game can offer to show the ☰ in its own HUD (JetStrike puts it in its touch button bar), since
+// the floating button can land on the game's controls. The game asks with 'arcade:menu-request',
+// then says while its own button is on screen ('arcade:menu-button', hidden) and asks to open the menu.
+// Only the loaded game's own window and origin are listened to.
+function showButton(on) {
+  btn.style.display = on ? '' : 'none';
+}
+addEventListener('message', (e) => {
+  if (!gameOrigin || e.origin !== gameOrigin || e.source !== iframe.contentWindow) return;
+  const type = e.data?.type;
+  if (type === 'arcade:menu-request') iframe.contentWindow.postMessage({ type: 'arcade:menu-ok' }, gameOrigin);
+  else if (type === 'arcade:menu-button') showButton(!e.data.hidden);
+  else if (type === 'arcade:open-menu') openMenu();
+});
+iframe.addEventListener('load', () => showButton(true)); // a (re)loaded game starts without its own button
+
 // browsers don't reliably pass the notch sizes into a frame, so a full-screen game is told them
 function sendInsets() {
   if (fullBleed && gameOrigin && iframe.contentWindow)
