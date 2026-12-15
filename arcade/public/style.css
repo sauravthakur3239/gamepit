@@ -6,7 +6,7 @@
 }
 :root {
   --bg: #07080f;
-  --panel: rgba(20, 22, 38, 0.7);
+  --panel: rgba(20, 22, 38, 0.86);
   --line: rgba(255, 255, 255, 0.08);
   --text: #eef0f7;
   --muted: #9ba1b9;
@@ -79,24 +79,23 @@ h3 {
   width: 46vmax;
   height: 46vmax;
   border-radius: 50%;
-  filter: blur(90px);
-  opacity: 0.16;
+  opacity: 0.22;
   animation: drift 26s ease-in-out infinite alternate;
 }
 .aurora i:nth-child(1) {
-  background: var(--pink);
+  background: radial-gradient(closest-side, var(--pink), transparent);
   left: -12vmax;
   top: 50vh;
 }
 .aurora i:nth-child(2) {
-  background: var(--cyan);
+  background: radial-gradient(closest-side, var(--cyan), transparent);
   right: -14vmax;
   top: 90vh;
   animation-duration: 32s;
   animation-delay: -8s;
 }
 .aurora i:nth-child(3) {
-  background: #8a5cff;
+  background: radial-gradient(closest-side, #8a5cff, transparent);
   left: 30vw;
   top: 140vh;
   animation-duration: 38s;
@@ -199,6 +198,8 @@ h3 {
 .hero-shade {
   position: absolute;
   inset: 0;
+  -webkit-mask-image: linear-gradient(#000 62%, transparent);
+  mask-image: linear-gradient(#000 62%, transparent);
 }
 .slide {
   position: absolute;
@@ -227,8 +228,7 @@ h3 {
 .hero-shade {
   background:
     radial-gradient(700px 480px at 12% 70%, color-mix(in srgb, var(--accent) 28%, transparent), transparent 70%),
-    linear-gradient(90deg, rgba(7, 8, 15, 0.96) 0%, rgba(7, 8, 15, 0.72) 38%, rgba(7, 8, 15, 0.1) 75%),
-    linear-gradient(0deg, var(--bg) 0%, rgba(7, 8, 15, 0.5) 26%, transparent 55%);
+    linear-gradient(90deg, rgba(7, 8, 15, 0.96) 0%, rgba(7, 8, 15, 0.72) 38%, rgba(7, 8, 15, 0.1) 75%);
 }
 /* thin scanning light along the bottom edge in the game's colour */
 .hero::after {
@@ -285,7 +285,6 @@ h3 {
   from {
     opacity: 0;
     transform: translateY(26px);
-    filter: blur(6px);
   }
 }
 .eyebrow {
@@ -628,8 +627,6 @@ h3 {
   display: flex;
   flex-direction: column;
   background: var(--panel);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   overflow: hidden;
@@ -915,22 +912,53 @@ h3 {
 /* ------------------------------------------------------------------ small screens */
 @media (max-width: 720px) {
   .hero {
+    --shot: calc(56.25vw + 64px + env(safe-area-inset-top));
     min-height: 0;
   }
-  .hero-inner {
-    padding: 120px 0 28px;
-    gap: 28px;
+  /* the screenshot keeps its own 16:9 shape across the top instead of being cropped to a tall strip */
+  .hero-bg,
+  .hero-shade {
+    bottom: auto;
+    height: calc(var(--shot) + 40px);
+    -webkit-mask-image: linear-gradient(#000 70%, transparent);
+    mask-image: linear-gradient(#000 70%, transparent);
   }
   .hero-shade {
-    background:
-      radial-gradient(500px 400px at 20% 60%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 70%),
-      linear-gradient(0deg, var(--bg) 0%, rgba(7, 8, 15, 0.82) 45%, rgba(7, 8, 15, 0.35) 100%);
+    background: linear-gradient(rgba(7, 8, 15, 0.55), transparent 35%, rgba(7, 8, 15, 0.35));
   }
+  .hero-inner {
+    padding: calc(var(--shot) - 18px) 0 26px;
+    gap: 24px;
+  }
+  .hero-content > * {
+    margin-bottom: 14px;
+  }
+  /* every game's text takes the same room, so the page below doesn't jump when the banner moves on */
   .hero-desc {
     font-size: 15px;
+    min-height: calc(4 * 1.55em);
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .hero-tiles {
+    gap: 10px;
   }
   .tile {
-    width: 150px;
+    flex: 1 0 0;
+    width: auto;
+    min-width: 104px;
+    border-radius: 10px;
+  }
+  .tile-name {
+    left: 7px;
+    bottom: 9px;
+    font-size: 7px;
+  }
+  .tile.on,
+  .tile:hover {
+    transform: translateY(-4px);
   }
   .grid {
     grid-template-columns: 1fr;

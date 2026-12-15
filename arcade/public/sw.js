@@ -1,7 +1,7 @@
 // Service worker: lets the installed app open (with the last-seen game list) even when offline.
 // Network first, so a new deploy shows up on the next launch; the cache is only the fallback.
-// Only this site's own files are handled: games, fonts and /api/live always go to the network.
-const CACHE = 'arcade-v2';
+// Only this site's own page files are handled: games, fonts, screenshots and /api/live always go to the network.
+const CACHE = 'arcade-v3';
 const SHELL = [
   '/',
   '/style.css',
@@ -31,7 +31,9 @@ self.addEventListener('activate', (e) => {
 });
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
+  if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  // live data and screenshots go straight to the network: a failed image here would show as broken
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/img/')) return;
   e.respondWith(
     fetch(e.request)
       .then((res) => {

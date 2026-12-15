@@ -78,7 +78,7 @@ function renderHero() {
       const b = el(
         'button.tile',
         { type: 'button', style: `--accent:${accent(g)}`, 'aria-label': `Show ${g.title}` },
-        el('img', { src: g.images[1] || g.images[0], alt: '', loading: 'lazy' }),
+        el('img', { src: g.images[1] || g.images[0], alt: '' }),
         el('span.tile-name', {}, g.title),
         el('span.tile-bar', { 'aria-hidden': 'true' }, el('i')),
       );
@@ -116,7 +116,8 @@ function heroContent(g) {
         ? el('a.btn.ghost', { href: joinLink(g, best.code) }, `Join ${best.code} (${plural(best.humans, 'player')})`)
         : null,
     ),
-    liveLine(g),
+    // games without live counts get an empty line in its place, so every game's text is the same height
+    liveLine(g) || el('p.live-note', { 'aria-hidden': 'true' }, '\u00a0'),
   ].filter(Boolean);
 }
 
@@ -255,7 +256,7 @@ function renderGrid() {
         {},
         (g.images || [])
           .slice(0, 3)
-          .map((src, i) => el('img', { src, alt: '', class: i ? '' : 'on', loading: 'lazy' })),
+          .map((src, i) => el('img', { src, alt: '', class: i ? '' : 'on', loading: i ? 'lazy' : 'eager' })),
         el('span.play-orb', { 'aria-hidden': 'true' }, '▶'),
         L && L.playing > 0 ? el('span.badge', {}, el('span.dot'), `${L.playing} playing`) : null,
         isNew(g) ? el('span.badge.new', {}, 'NEW') : null,
@@ -423,6 +424,17 @@ async function start() {
   renderGrid();
   renderHud();
   setupInstall();
+  // a screenshot that fails to load (flaky mobile connection) gets one more try before giving up
+  addEventListener(
+    'error',
+    (e) => {
+      const img = e.target;
+      if (img.tagName !== 'IMG' || img.dataset.retried) return;
+      img.dataset.retried = '1';
+      setTimeout(() => (img.src = `${img.src.split('?')[0]}?retry=1`), 800);
+    },
+    true,
+  );
   // the banner keeps still while the tab is in the background
   document.addEventListener('visibilitychange', () => (document.hidden ? clearTimeout(hero.timer) : schedule()));
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
