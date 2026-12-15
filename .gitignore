@@ -1,6 +1,8 @@
 # Dependencies and build output
 node_modules/
 .wrangler/
+**/.cf-assets/
+**/worker/build.gen.js
 **/public/game.js
 **/public/game.js.map
 
@@ -14,5 +16,3 @@ node_modules/
 .DS_Store
 *.log
 
-# JetStrike lives in this folder locally but is maintained separately
-jetstrike/

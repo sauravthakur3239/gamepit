@@ -1,0 +1,3162 @@
+import { fullscreen, safe, readSafeArea } from './compat.js'; // must stay first
+import { load, save, loadJSON, session } from './store.js';
+import { Input } from './input.js';
+import { TouchControls } from './touch.js';
+import { setupInstallTip } from './install.js';
+import { controls, ASSIST, bindLabel, padFamily } from './controls.js';
+import { setupControlsUI, openControls, closeControls, controlsOpen, controlsCapturing } from './controls-ui.js';
+import { initAudio, play, setJet, setVolume, suspendAudio, resumeAudio, audio } from './audio.js';
+import * as R from './render.js';
+import { getMap, MAP_LIST } from '/shared/maps.js';
+import { WEAPONS, GRENADES, NADE_TYPES, MELEE, STUN_MOVE, CAUSE_NAMES, projLife } from '/shared/weapons.js';
+import { muzzle, angleDiff } from '/shared/weapons-util.js';
+import { BUILD } from '/shared/version.js';
+import {
+  stepBody,
+  newBody,
+  stepBouncer,
+  stepDisc,
+  segTiles,
+  segBox,
+  solidPx,
+  lineOfSight,
+  PW,
+  PH,
+  FUEL_MAX,
+  MAX_HP,
+  TILE,
+} from '/shared/physics.js';
+
+const COLORS = [
+  '#e74c3c',
+  '#3498db',
+  '#2ecc71',
+  '#f1c40f',
+  '#9b59b6',
+  '#e67e22',
+  '#1abc9c',
+  '#ff6fb5',
+  '#ecf0f1',
+  '#95a5a6',
+];
+const TEAM_NAMES = ['RED', 'BLUE'],
+  TEAM_COL = ['#ff5a4e', '#4aa3ff'];
+// World pixels visible across the screen width. Smaller = more zoomed in (bigger characters).
+const VIEW_W = 1150,
+  SCOPE_W = 2100,
+  STEP = 1 / 60,
+  INTERP_MS = 100;
+const $ = (id) => document.getElementById(id);
+
+// =================================================================== SETTINGS
+const settings = Object.assign(
+  { shake: true, assist: true, stickFire: true, fps: false, quality: 'auto' },
+  loadJSON('js_settings'),
+);
+const saveSettings = () => save('js_settings', JSON.stringify(settings));
+
+// =================================================================== CANVAS + QUALITY
+const canvas = $('game');
+const ctx = canvas.getContext('2d', { alpha: false });
+const input = new Input(canvas);
+const touch = new TouchControls(input);
+setupControlsUI(input);
+// Locked mouse mode: Esc (or alt-tab) releases the mouse, so treat that like pressing Menu
+input.onLockLost = () => {
+  if (G && !G.paused && !G.chatOpen) setPaused(true);
+};
+setupInstallTip();
+let dpr = 1,
+  CW = 0,
+  CH = 0;
+// Auto quality: render resolution and particle budget adapt to frame time.
+const quality = { res: 1, partMax: 550, lowSince: 0, highSince: 0 };
+function resize() {
+  const raw = window.devicePixelRatio || 1;
+  const q = settings.quality;
+  const base =
+    q === 'high'
+      ? Math.min(1.5, raw)
+      : q === 'low'
+        ? Math.min(0.85, raw)
+        : q === 'saver'
+          ? Math.min(1.0, raw)
+          : Math.min(1.25, raw);
+  dpr = Math.max(0.6, base * quality.res);
+  const w = Math.floor(innerWidth * dpr),
+    h = Math.floor(innerHeight * dpr);
+  // iOS fires resize as its toolbars slide; re-assigning an unchanged size would still clear the canvas
+  if (w !== canvas.width) canvas.width = w;
+  if (h !== canvas.height) canvas.height = h;
+  CW = w;
+  CH = h;
+  readSafeArea();
+}
+addEventListener('resize', resize);
+
+function adaptQuality(frameMs) {
+  const q = settings.quality;
+  if (q === 'low' || q === 'saver') {
+    if (quality.res !== 0.85 || quality.partMax !== 250) {
+      quality.res = 0.85;
+      quality.partMax = 250;
+      resize();
+    }
+    return;
+  }
+  if (q === 'high') {
+    if (quality.res !== 1 || quality.partMax !== 700) {
+      quality.res = 1;
+      quality.partMax = 700;
+      resize();
+    }
+    return;
+  }
+  const now = performance.now();
+  if (frameMs > 21) {
+    quality.highSince = now;
+    if (!quality.lowSince) quality.lowSince = now;
+  } else if (frameMs < 13) quality.lowSince = 0;
+  if (quality.lowSince && now - quality.lowSince > 1500 && quality.res > 0.6) {
+    quality.res = Math.max(0.6, quality.res - 0.15);
+    quality.partMax = Math.max(250, quality.partMax - 120);
+    quality.lowSince = 0;
+    resize();
+  } else if (!quality.lowSince && frameMs < 11 && now - quality.highSince > 8000 && quality.res < 1) {
+    quality.res = Math.min(1, quality.res + 0.1);
+    quality.partMax = Math.min(550, quality.partMax + 100);
+    quality.highSince = now;
+    resize();
+  }
+}
+adaptQuality(0);
+if (CW === 0) resize();
+
+// =================================================================== MENU
+const prefs = {
+  name: load('js_name') || 'Pilot' + Math.floor(Math.random() * 900 + 100),
+  color: load('js_color') || COLORS[Math.floor(Math.random() * COLORS.length)],
+};
+$('name').value = prefs.name;
+$('room').value = new URLSearchParams(location.search).get('room') || load('js_room') || '';
+for (const m of MAP_LIST) $('map').add(new Option(m.name, m.id));
+for (const id of ['map', 'mode', 'difficulty', 'bots', 'minutes', 'killLimit']) {
+  const v = load('js_' + id);
+  if (v !== null) $(id).value = v;
+}
+const showMapDesc = () => {
+  const id = $('map').value;
+  $('mapDesc').textContent = MAP_LIST.find((m) => m.id === id)?.desc || '';
+  const th = getMap(id).theme;
+  $('mapPreview').style.background =
+    `linear-gradient(90deg, ${th.sky[0]} 0%, ${th.sky[1]} 45%, ${th.grass} 72%, ${th.dirt} 100%)`;
+};
+$('map').onchange = showMapDesc;
+showMapDesc();
+$('mode').onchange = () => {
+  if ($('mode').value === 'tdm' && +$('killLimit').value === 25) $('killLimit').value = 40;
+  if ($('mode').value === 'ffa' && +$('killLimit').value === 40) $('killLimit').value = 25;
+};
+$('vol').value = audio.volume;
+$('vol').oninput = (e) => setVolume(+e.target.value);
+$('optQuality').value = settings.quality;
+$('optQuality').onchange = (e) => {
+  settings.quality = e.target.value;
+  saveSettings();
+  resize();
+  adaptQuality(0);
+};
+$('optShake').checked = settings.shake;
+$('optFps').checked = settings.fps;
+$('optShake').onchange = (e) => {
+  settings.shake = e.target.checked;
+  saveSettings();
+};
+$('optFps').onchange = (e) => {
+  settings.fps = e.target.checked;
+  saveSettings();
+};
+function toggleFullscreen() {
+  if (fullscreen.element()) fullscreen.exit().catch(() => {});
+  else fullscreen.request().catch(() => {});
+}
+$('fsMenu').onclick = toggleFullscreen;
+$('fsPause').onclick = toggleFullscreen;
+// iPhones can't put a web page in fullscreen: hide the buttons instead of leaving dead ones
+if (!fullscreen.supported) {
+  $('fsMenu').classList.add('hidden');
+  $('fsPause').classList.add('hidden');
+}
+
+function copyInvite(roomCode) {
+  const code =
+    (roomCode || $('room').value.trim() || 'MAIN')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 8) || 'MAIN';
+  const url = `${location.origin}${location.pathname}?room=${code}`;
+  // phones: open the native share sheet (WhatsApp, Messages, ...); elsewhere copy to the clipboard
+  if (touch.active && navigator.share) {
+    navigator.share({ title: 'JetStrike', text: `Join my JetStrike room ${code}!`, url }).catch(() => {});
+    return;
+  }
+  const copied = navigator.clipboard?.writeText(url);
+  if (!copied) {
+    toast(`Share this link: ${url}`, 5000);
+    return;
+  }
+  copied.then(
+    () => toast(`Invite link copied: ${url}`, 2800, true),
+    () => toast(`Share this link: ${url}`, 5000),
+  );
+}
+$('copyInvite').onclick = () => copyInvite(G?.room);
+
+function renderSwatches() {
+  $('colors').innerHTML = '';
+  for (const c of COLORS) {
+    const d = document.createElement('button');
+    d.className = 'sw' + (c === prefs.color ? ' on' : '');
+    d.style.background = c;
+    d.title = c;
+    d.type = 'button';
+    d.onclick = () => {
+      prefs.color = c;
+      renderSwatches();
+    };
+    $('colors').appendChild(d);
+  }
+}
+renderSwatches();
+
+async function refreshRooms() {
+  if ($('menu').classList.contains('hidden') || document.hidden) return;
+  try {
+    const r = await (await fetch('/api/rooms')).json();
+    $('rooms').innerHTML = r.rooms.length ? '<span class="lbl">Open rooms:</span>' : '';
+    for (const rm of r.rooms) {
+      const d = document.createElement('button');
+      d.className = 'room';
+      d.type = 'button';
+      d.textContent = `${rm.code} · ${rm.map} · ${rm.mode === 'tdm' ? 'Teams' : 'FFA'} · ${rm.humans}👤 + ${rm.bots}🤖`;
+      d.onclick = () => {
+        $('room').value = rm.code;
+        startGame();
+      };
+      $('rooms').appendChild(d);
+    }
+    const links = (r.lan || [])
+      .map((ip) => `<code>${location.protocol}//${ip}${location.port ? ':' + location.port : ''}</code>`)
+      .join(' ');
+    $('share').innerHTML = links
+      ? `<span>Friends on the same Wi-Fi/LAN open ${links} and enter the same room code.</span>`
+      : '';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'mini';
+    copyBtn.textContent = '🔗 Copy invite link';
+    copyBtn.onclick = () => copyInvite();
+    $('share').appendChild(copyBtn);
+  } catch {
+    /* offline */
+  }
+}
+setInterval(refreshRooms, 10000);
+refreshRooms();
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refreshRooms();
+});
+
+input.onPad = (id, on, wasInUse) => {
+  $('padStatus').textContent = on ? `🎮 Controller connected: ${id.slice(0, 50)}` : '🎮 Controller disconnected.';
+  $('padStatus').classList.toggle('on', on);
+  // the controller someone was playing with died or unplugged: pause instead of leaving them standing there
+  if (!on && wasInUse && G && G.joined && !G.paused) {
+    setPaused(true);
+    toast('Controller disconnected. Game paused.');
+  }
+};
+$('play').onclick = () => startGame();
+$('menu').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !['BUTTON', 'SUMMARY', 'SELECT'].includes(e.target.tagName)) startGame();
+});
+$('resume').onclick = () => setPaused(false);
+for (const id of ['ctlMenu', 'ctlPause'])
+  $(id).onclick = () =>
+    openControls(null, () => {
+      $(id).focus({ preventScroll: true });
+      if (input.device === 'pad') $(id).classList.add('padfocus');
+    });
+$('leave').onclick = () => leaveGame();
+input.menuOpen = true;
+
+function toast(msg, ms = 3500, ok = false) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.toggle('ok', !!ok);
+  t.classList.remove('hidden');
+  clearTimeout(toast.h);
+  toast.h = setTimeout(() => t.classList.add('hidden'), ms);
+}
+
+// --- gamepad navigation for whichever overlay is open
+function overlayNav(root) {
+  const nav = input.pollMenu();
+  if (!Object.values(nav).some(Boolean)) return nav;
+  const els = [...root.querySelectorAll('input, select, button, summary')].filter(
+    (e) => e.offsetParent !== null && !e.disabled,
+  );
+  if (!els.length) return nav;
+  let cur = els.indexOf(document.activeElement);
+  const fresh = cur < 0;
+  if (fresh) cur = Math.max(0, els.indexOf(root.querySelector('button.big')));
+  const focus = (i) => {
+    document.querySelectorAll('.padfocus').forEach((e) => e.classList.remove('padfocus'));
+    const e = els[(i + els.length) % els.length];
+    e.focus({ preventScroll: true });
+    e.classList.add('padfocus');
+    e.scrollIntoView({ block: 'nearest' });
+  };
+  if (fresh) {
+    focus(cur);
+    if (!nav.start) return nav;
+  }
+  const el = els[cur];
+  if (nav.up) focus(cur - 1);
+  else if (nav.down) focus(cur + 1);
+  else if (nav.left || nav.right) {
+    const d = nav.right ? 1 : -1;
+    if (el.tagName === 'SELECT') {
+      el.selectedIndex = (el.selectedIndex + d + el.options.length) % el.options.length;
+      el.dispatchEvent(new Event('change'));
+    } else if (el.type === 'number') {
+      d > 0 ? el.stepUp() : el.stepDown();
+    } else if (el.type === 'range') {
+      el.value = +el.value + d * (+el.step || 1);
+      el.dispatchEvent(new Event('input'));
+    } else focus(cur + d);
+  } else if (nav.confirm) {
+    if (el.type === 'checkbox') {
+      el.checked = !el.checked;
+      el.dispatchEvent(new Event('change'));
+    } else if (el.tagName === 'BUTTON' || el.tagName === 'SUMMARY') el.click();
+    else focus(cur + 1);
+  }
+  return nav;
+}
+
+// =================================================================== GAME STATE
+let G = null;
+
+// rejoin: { room, rk, until, tries, wasPaused } when coming back after a dropped connection
+function startGame(rejoin = null) {
+  if (G) return;
+  initAudio();
+  resumeAudio();
+  if (idle) {
+    idle.world.dispose();
+    idle = null;
+  }
+  let room;
+  if (rejoin) room = rejoin.room;
+  else {
+    prefs.name = $('name').value.trim() || prefs.name;
+    room =
+      ($('room').value.trim() || 'MAIN')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .slice(0, 8) || 'MAIN';
+    save('js_name', prefs.name);
+    save('js_color', prefs.color);
+    save('js_room', room);
+    for (const id of ['map', 'mode', 'difficulty', 'bots', 'minutes', 'killLimit']) save('js_' + id, $(id).value);
+  }
+  G = {
+    ws: null,
+    outbox: [],
+    rejoin,
+    connectAt: performance.now(),
+    rk: rejoin?.rk || null,
+    id: null,
+    map: null,
+    world: null,
+    mode: 'ffa',
+    roster: new Map(),
+    others: new Map(),
+    projs: [],
+    parts: [],
+    beams: [],
+    pickups: new Map(),
+    corpses: [],
+    dmgDirs: [],
+    feed: [],
+    chat: [],
+    banners: [],
+    timeLeft: 0,
+    killLimit: 25,
+    ts: [0, 0],
+    state: 'playing',
+    standings: null,
+    endAt: 0,
+    vote: null,
+    myVote: null,
+    cam: { x: 0, y: 0 },
+    viewW: VIEW_W,
+    shake: 0,
+    hitMark: 0,
+    hitHead: false,
+    dmgFlash: 0,
+    ping: 0,
+    hazSurf: [],
+    acc: 0,
+    sendT: 0,
+    pingT: 0,
+    last: performance.now(),
+    t: 0,
+    paused: false,
+    streak: 0,
+    lastKillT: -9,
+    room,
+    joined: false,
+    perf: { fps: 60, ms: 0, frames: 0, acc: 0 },
+    me: Object.assign(newBody(0, 0), {
+      alive: false,
+      life: 0,
+      hp: 100,
+      hpTrail: 100,
+      aim: 0,
+      slots: [null, null],
+      cur: 1,
+      nades: { frag: 0, sticky: 0, emp: 0 },
+      nadeSel: 'frag',
+      reloadEnd: 0,
+      nextFire: 0,
+      lastFire: -9,
+      burstLeft: 0,
+      seq: 1,
+      lastMelee: -9,
+      meleeT: 0,
+      recoil: 0,
+      phase: 0,
+      px: 0,
+      py: 0,
+      lastThrow: -9,
+      lastSwap: -9,
+      deathAt: 0,
+      killer: null,
+      fireBuf: 0,
+      stunUntil: 0,
+      wasGround: true,
+      spawnT: -9,
+      prot: false,
+    }),
+  };
+  const g = G;
+  const connect = () => {
+    if (G !== g) return; // cancelled while waiting
+    // room code in the URL lets Cloudflare route the socket to that room's Durable Object
+    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?room=${room}`);
+    g.ws = ws;
+    g.connectAt = performance.now();
+    ws.onopen = () =>
+      ws.send(
+        JSON.stringify({
+          t: 'join',
+          name: prefs.name,
+          color: prefs.color,
+          room,
+          map: $('map').value,
+          bots: +$('bots').value,
+          minutes: +$('minutes').value,
+          killLimit: +$('killLimit').value,
+          mode: $('mode').value,
+          difficulty: $('difficulty').value,
+          rk: g.rk || undefined,
+        }),
+      );
+    ws.onmessage = (e) => {
+      if (G !== g) return;
+      let m;
+      try {
+        m = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      onMessage(m);
+    };
+    ws.onclose = () => onSocketClose(g, ws);
+  };
+  if (rejoin) setTimeout(connect, Math.min(2500, 300 * rejoin.tries));
+  else connect();
+  if (rejoin?.wasPaused) setPaused(true);
+  $('menu').classList.add('hidden');
+  document.body.classList.add('ingame');
+  // phones: go fullscreen and lock landscape (must happen inside the PLAY tap; silently skipped where unsupported, e.g. iPhone Safari)
+  if (!rejoin && touch.active && fullscreen.supported && !fullscreen.element()) {
+    fullscreen
+      .request()
+      .then(() => screen.orientation?.lock?.('landscape')?.catch(() => {}))
+      .catch(() => {});
+  }
+  input.menuOpen = false;
+  input.reset();
+  input.syncPad();
+  document.querySelectorAll('.padfocus').forEach((e) => e.classList.remove('padfocus'));
+  document.activeElement?.blur?.();
+}
+
+// The socket closed without us leaving: a phone switching networks, a server update...
+// Come back as the same player (the server keeps the slot and score for ~20 s).
+function onSocketClose(g, ws) {
+  if (G !== g || g.ws !== ws) return;
+  if (g.kicked) {
+    leaveGame();
+    toast(g.kicked, 6000);
+    return;
+  }
+  const now = performance.now(),
+    until = g.rejoin?.until ?? now + 20000;
+  if ((g.joined || g.rejoin) && g.rk && now < until) {
+    const rj = { room: g.room, rk: g.rk, until, tries: (g.rejoin?.tries || 0) + 1, wasPaused: g.paused };
+    g.world?.dispose?.();
+    setJet(false);
+    showVoteBar(false);
+    if (g.chatOpen) closeChat();
+    G = null;
+    startGame(rj);
+    return;
+  }
+  const what = g.rejoin
+    ? 'Could not reconnect to the server.'
+    : g.joined
+      ? 'Disconnected from the server.'
+      : 'Could not connect to the server.';
+  leaveGame();
+  toast(what);
+}
+
+function leaveGame() {
+  if (!G) return;
+  const ws = G.ws;
+  G.world?.dispose?.();
+  G = null;
+  setJet(false);
+  suspendAudio();
+  document.body.classList.remove('ingame');
+  touch.setVisible(false);
+  // say goodbye first, so the server frees the slot now instead of holding it for a reconnect
+  try {
+    if (ws.readyState === 1) ws.send('{"t":"leave"}');
+  } catch {
+    /* socket already closed */
+  }
+  try {
+    ws.close();
+  } catch {
+    /* socket already closed */
+  }
+  setPaused(false);
+  showVoteBar(false);
+  $('menu').classList.remove('hidden');
+  input.menuOpen = true;
+  input.reset();
+  input.syncPad();
+  $('chatbox').classList.add('hidden');
+  input.typing = false;
+  refreshRooms();
+}
+
+// gamepad navigation on the Controls screen (paused while it waits for a button to rebind)
+function controlsNav() {
+  if (controlsCapturing()) return;
+  const nav = overlayNav($('controls'));
+  if (nav.back || nav.start) closeControls();
+}
+
+function setPaused(p) {
+  if (G) G.paused = p;
+  input.menuOpen = !!p || !G;
+  input.syncPad();
+  $('pause').classList.toggle('hidden', !p);
+  document.querySelectorAll('.padfocus').forEach((e) => e.classList.remove('padfocus'));
+  if (p) {
+    $('resume').focus();
+    if (input.device === 'pad') $('resume').classList.add('padfocus');
+  } else {
+    document.activeElement?.blur?.();
+    // Resume was clicked: grab the mouse again right away in Locked mode
+    if (G?.state === 'playing' && input.device === 'kbm' && controls.feel.mouseMode === 'locked') {
+      input.setLockWanted(true);
+      input.requestLock();
+    }
+  }
+  if (G) {
+    $('pauseRoom').textContent =
+      `Room ${G.room} · ${G.mode === 'tdm' ? 'Team Deathmatch' : 'Free-for-all'} · ${G.map?.name ?? ''}. Friends join with this room code.`;
+    showVoteBar(!p && G.state === 'ended' && !!G.vote);
+  }
+}
+
+function showVoteBar(on) {
+  $('voteBar').classList.toggle('hidden', !on);
+  document.body.classList.toggle('show-cursor', !!on);
+  if (on) renderVoteBar();
+}
+
+function castVote(mapId) {
+  if (!G || G.state !== 'ended' || !G.vote || !G.vote.opts.includes(mapId)) return;
+  if (G.myVote === mapId) return;
+  G.myVote = mapId;
+  send({ t: 'vote', map: mapId });
+  play('beep');
+  renderVoteBar();
+}
+
+function renderVoteBar() {
+  if (!G || !G.vote) return;
+  const { opts, counts, current } = G.vote;
+  const total = counts.reduce((a, b) => a + b, 0);
+  const wrap = $('voteCards');
+  // rebuilt on every vote: remember which card a controller/keyboard had focused
+  const focusIdx = [...wrap.children].indexOf(document.activeElement);
+  const hadPad = focusIdx >= 0 && wrap.children[focusIdx].classList.contains('padfocus');
+  wrap.innerHTML = '';
+  opts.forEach((id, idx) => {
+    const meta = MAP_LIST.find((m) => m.id === id) || { id, name: id, desc: '' };
+    const th = getMap(id).theme;
+    const cnt = counts[idx] || 0;
+    const pct = total > 0 ? Math.round((cnt / total) * 100) : 0;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'vote-card' + (G.myVote === id ? ' voted' : '');
+    btn.onclick = () => castVote(id);
+    btn.innerHTML = `
+      <div class="vc-strip" style="background:linear-gradient(90deg, ${th.sky[0]}, ${th.sky[1]}, ${th.grass})"></div>
+      <div class="vc-top">
+        <span class="vc-title">${meta.name}</span>
+        <span class="vc-badges">${id === current ? '<span class="vc-cur">CURRENT</span>' : ''}<span class="vc-key">${idx + 1}</span></span>
+      </div>
+      <div class="vc-desc">${meta.desc}</div>
+      <div class="vc-foot"><span>${cnt} ${cnt === 1 ? 'vote' : 'votes'}</span><span>${total > 0 ? pct + '%' : ''}</span></div>
+      <div class="vc-prog" style="width:${pct}%"></div>
+    `;
+    wrap.appendChild(btn);
+  });
+  const again = wrap.children[focusIdx];
+  if (again) {
+    again.focus({ preventScroll: true });
+    if (hadPad) again.classList.add('padfocus');
+  }
+}
+
+function loadMap(id) {
+  G.world?.dispose?.();
+  G.map = getMap(id);
+  G.theme = G.map.theme;
+  G.world = new R.WorldRenderer(G.map);
+  G.minimap = G.world.minimap();
+  G.hazSurf = [];
+  for (let i = G.map.w; i < G.map.tiles.length; i++)
+    if (G.map.tiles[i] === 3 && G.map.tiles[i - G.map.w] !== 3) G.hazSurf.push(i);
+  G.cam.x = G.map.pw / 2;
+  G.cam.y = G.map.ph / 2;
+}
+
+function send(obj) {
+  if (G && G.ws && G.ws.readyState === 1) G.ws.send(JSON.stringify(obj));
+}
+// Gameplay actions (shots, throws, melee, reload, swap, pickup) wait for the next position update
+// (at most 1/30 s) and go out inside it, in order, each tagged with how long ago it happened.
+function act(obj) {
+  if (G && G.outbox.length < 24) G.outbox.push({ ...obj, at: performance.now() });
+}
+
+// =================================================================== NETWORK
+function onMessage(m) {
+  if (!G) return;
+  switch (m.t) {
+    case 'welcome': {
+      // this tab is from an older deploy than the server: reload once to get matching code
+      if (m.v && m.v !== BUILD && session.get('js_reloadFor') !== m.v) {
+        session.set('js_reloadFor', m.v);
+        location.reload();
+        return;
+      }
+      if (G.rejoin) {
+        toast('Reconnected.', 2000, true);
+        G.rejoin = null;
+      }
+      G.id = m.id;
+      G.joined = true;
+      G.mode = m.mode;
+      G.rk = m.rk || G.rk;
+      input.reset();
+      loadMap(m.map);
+      G.timeLeft = m.timeLeft;
+      G.killLimit = m.killLimit;
+      G.state = m.state;
+      G.room = m.room;
+      G.ts = m.ts || [0, 0];
+      setRoster(m.players);
+      for (const pk of m.pickups) G.pickups.set(pk.id, pk);
+      if (m.state === 'ended') {
+        G.standings = m.standings || null;
+        G.winTeam = m.winTeam ?? -1;
+        G.endAt = G.t + (m.next ?? 0);
+        if (m.vote) {
+          G.vote = m.vote;
+          showVoteBar(!G.paused);
+        }
+      }
+      // an extra history entry, so Android's Back gesture pauses instead of leaving the match
+      if (history.state?.jetstrike) history.replaceState({ jetstrike: 1 }, '', `?room=${m.room}`);
+      else {
+        history.replaceState(null, '', `?room=${m.room}`);
+        history.pushState({ jetstrike: 1 }, '', `?room=${m.room}`);
+      }
+      break;
+    }
+    case 'pong':
+      G.ping = Math.round(performance.now() - m.c);
+      break;
+    case 'kick':
+      G.kicked = m.m || 'You were removed from the room.';
+      break;
+    case 'inv': {
+      const me = G.me;
+      me.slots = m.slots;
+      me.cur = m.cur;
+      me.nades = m.n;
+      me.reloadEnd = 0;
+      me.burstLeft = 0;
+      if (!me.nades[me.nadeSel]) me.nadeSel = NADE_TYPES.find((t) => me.nades[t] > 0) || me.nadeSel;
+      break;
+    }
+    case 'nade+':
+      G.me.nades = m.all;
+      floatText(G.me.x, G.me.y - 50, `+1 ${GRENADES[m.n].name}`, GRENADES[m.n].light, 13);
+      break;
+    case 'imp':
+      G.me.vx += m.vx;
+      G.me.vy += m.vy;
+      break;
+    case 'stun':
+      G.me.stunUntil = G.t + m.d;
+      banner('JETPACK JAMMED', '#5fd0ff', 1.2, 'small');
+      input.rumble(0.3, 0.8, 300);
+      break;
+    case 'full':
+      toast('That room is full, or the server is busy.');
+      leaveGame();
+      break;
+    case 'ev':
+      for (const e of m.e) {
+        try {
+          onEvent(e);
+        } catch (err) {
+          console.error('event', e?.t, err);
+        }
+      }
+      break; // one bad event must not drop the rest
+  }
+}
+
+function setRoster(list) {
+  G.roster = new Map(list.map((p) => [p.id, p]));
+  for (const id of G.others.keys()) if (!G.roster.has(id)) G.others.delete(id);
+}
+const nameOf = (id) => G.roster.get(id)?.name ?? '???';
+const colorOf = (id) => G.roster.get(id)?.color ?? '#aaa';
+const teamOf = (id) => G.roster.get(id)?.team ?? -1;
+const isMate = (id) => G.mode === 'tdm' && id !== G.id && teamOf(id) === teamOf(G.id);
+const isEnemyId = (id) => id !== G.id && !isMate(id);
+function isEnemyOf(ownerId, id) {
+  return G.mode !== 'tdm' || teamOf(ownerId) !== teamOf(id);
+}
+function rel(x, y) {
+  return [x - G.me.x, y - G.me.y];
+}
+function bodyPos(id) {
+  if (id === G.id) return G.me.alive ? G.me : null;
+  const o = G.others.get(id);
+  return o && o.alive ? o : null;
+}
+
+function onEvent(e) {
+  const me = G.me,
+    now = performance.now();
+  switch (e.t) {
+    case 's': {
+      G.timeLeft = e.tl;
+      for (const a of e.ps) {
+        const [id, x, y, vx, vy, aim, fl, hp, w, mag, res, nd, ja] = a;
+        if (id === G.id) {
+          me.hp = hp;
+          me.prot = !!(fl & 4);
+          const slot = me.slots[me.cur];
+          if (slot && slot.id === w && G.t - me.lastFire > 0.7 && !me.reloadEnd && G.t - me.lastSwap > 0.7) {
+            slot.mag = mag;
+            slot.reserve = res;
+          }
+          if (G.t - me.lastThrow > 0.7 && Array.isArray(nd)) {
+            me.nades.frag = nd[0];
+            me.nades.sticky = nd[1];
+            me.nades.emp = nd[2];
+          }
+          continue;
+        }
+        let o = G.others.get(id);
+        if (!o) {
+          o = {
+            id,
+            buf: [],
+            phase: 0,
+            meleeT: 0,
+            recoil: 0,
+            flash: 0,
+            x,
+            y,
+            aim,
+            vx: 0,
+            vy: 0,
+            onGround: true,
+            wasGround: true,
+            landV: 0,
+          };
+          G.others.set(id, o);
+        }
+        o.buf.push({
+          t: now,
+          x,
+          y,
+          vx,
+          vy,
+          aim,
+          alive: !!(fl & 1),
+          jet: !!(fl & 2),
+          prot: !!(fl & 4),
+          reloading: !!(fl & 8),
+          ground: !!(fl & 16),
+          stun: !!(fl & 32),
+          hp,
+          w,
+          ja: Number.isFinite(ja) ? ja : -Math.PI / 2,
+        });
+        if (o.buf.length > 24) o.buf.shift();
+      }
+      break;
+    }
+    case 'f': {
+      if (e.o === G.id) break;
+      const W = WEAPONS[e.w];
+      for (const a of e.as) spawnProj(e.w, e.x, e.y, a, e.o, e.o + ':' + e.s, e.vx || 0, e.vy || 0);
+      muzzleFx(e.x, e.y, e.as[0], e.w);
+      const o = G.others.get(e.o);
+      if (o) o.recoil = 4;
+      if (W.kind !== 'flame' || Math.random() < 0.2) play(W.snd, ...rel(e.x, e.y));
+      break;
+    }
+    case 'rail':
+      if (e.o === G.id) break;
+      G.beams.push({ x0: e.x0, y0: e.y0, x1: e.x1, y1: e.y1, life: 0.35, max: 0.35 });
+      sparks(e.x1, e.y1, '#9be8ff', 10);
+      play('rail', ...rel(e.x0, e.y0));
+      break;
+    case 'g':
+      if (e.o === G.id) break;
+      G.projs.push({
+        type: 'grenade',
+        nade: e.n || 'frag',
+        key: e.o + ':' + e.s,
+        x: e.x,
+        y: e.y,
+        vx: e.vx,
+        vy: e.vy,
+        life: GRENADES[e.n || 'frag'].fuse + 0.5,
+        owner: e.o,
+      });
+      play('throw', ...rel(e.x, e.y));
+      break;
+    case 'stick': {
+      const b = G.projs.find((p) => p.key === e.k);
+      if (!b) break;
+      if (e.id) {
+        b.stickTo = e.id;
+        b.sx = e.x;
+        b.sy = e.y;
+      } else {
+        b.x = e.x;
+        b.y = e.y;
+        b.stuck = true;
+      }
+      b.vx = b.vy = 0;
+      play('bounce', ...rel(b.x, b.y));
+      if (e.id === G.id) banner('STICKY ON YOU!', '#ffd23f', 1.4, 'mid');
+      break;
+    }
+    case 'm': {
+      if (e.o === G.id) break;
+      const o = G.others.get(e.o);
+      if (o) o.meleeT = 0.25;
+      if (o) play('melee', ...rel(o.x, o.y));
+      break;
+    }
+    case 'rm': {
+      const i = G.projs.findIndex((p) => p.key === e.k);
+      if (i >= 0) G.projs.splice(i, 1);
+      break;
+    }
+    case 'boom': {
+      const i = G.projs.findIndex((p) => p.key === e.k);
+      if (i >= 0) G.projs.splice(i, 1);
+      if (e.w === 'emp') empFx(e.x, e.y, e.r);
+      else if (e.w === 'plasma') plasmaFx(e.x, e.y, e.r);
+      else explosionFx(e.x, e.y, e.r);
+      break;
+    }
+    case 'hit': {
+      blood(e.x, e.y, Math.min(14, 4 + e.d / 6));
+      const tgt = e.id === G.id ? null : G.others.get(e.id);
+      if (tgt) tgt.flash = 0.08;
+      if (e.by === G.id && e.id !== G.id) {
+        G.hitMark = 0.18;
+        G.hitHead = !!e.h;
+        play(e.h ? 'head' : 'hitmark');
+        floatText(e.x, e.y - 20, (e.h ? '✦' : '') + e.d, e.h ? '#ffd23f' : '#fff', e.h ? 18 : 14);
+      }
+      if (e.id === G.id) {
+        me.hp = e.hp;
+        G.dmgFlash = Math.min(1, G.dmgFlash + e.d / 60);
+        addShake(4 + e.d / 10);
+        play('hurt');
+        input.rumble(0.5, 0.3, 120);
+        const src = e.by && e.by !== G.id ? bodyPos(e.by) : null;
+        if (src) {
+          G.dmgDirs.push({ a: Math.atan2(src.y - me.y, src.x - me.x), t: G.t });
+          if (G.dmgDirs.length > 6) G.dmgDirs.shift();
+        }
+      } else play('hit', ...rel(e.x, e.y));
+      break;
+    }
+    case 'heal':
+      if (e.id === G.id) {
+        me.hp = e.hp;
+        me.hpTrail = Math.max(me.hpTrail, e.hp);
+        play('heal');
+        floatText(me.x, me.y - 40, '+HP', '#5ee06a', 16);
+      }
+      break;
+    case 'got':
+      if (e.id === G.id) {
+        play('pickup');
+        banner(`Picked up ${WEAPONS[e.w].name}`, '#ffd166', 1.4, 'small');
+      }
+      break;
+    case 'kill': {
+      const k = G.roster.get(e.k),
+        v = G.roster.get(e.v);
+      if (k) k.kills = e.kk;
+      if (v) {
+        v.deaths = e.vd;
+        v.kills = e.vk;
+      }
+      if (e.ts) G.ts = e.ts;
+      G.feed.push({ k: e.k, v: e.v, w: e.w, h: e.h, t: G.t });
+      if (G.feed.length > 6) G.feed.shift();
+      const vb = e.v === G.id ? (me.alive ? me : null) : G.others.get(e.v);
+      if (vb) {
+        gibs(vb.x, vb.y, colorOf(e.v));
+        addCorpse(vb, colorOf(e.v));
+      }
+      if (e.v === G.id) {
+        me.alive = false;
+        me.deathAt = G.t;
+        me.killer = e.k;
+        me.reloadEnd = 0;
+        me.burstLeft = 0;
+        G.streak = 0;
+        me.stunUntil = 0;
+        play('die');
+        input.rumble(1, 0.6, 400);
+        setJet(false);
+      } else if (vb) {
+        play('die', ...rel(vb.x, vb.y));
+        const o = G.others.get(e.v);
+        if (o) {
+          o.alive = false;
+          o.buf.length = 0;
+        }
+      }
+      if (e.k === G.id && e.v !== G.id) {
+        G.streak = G.t - G.lastKillT < 4.5 ? G.streak + 1 : 1;
+        G.lastKillT = G.t;
+        const words = ['', '', 'DOUBLE KILL', 'TRIPLE KILL', 'MULTI KILL', 'RAMPAGE', 'UNSTOPPABLE'];
+        banner(`${e.h ? 'HEADSHOT · ' : ''}ELIMINATED ${nameOf(e.v)}`, e.h ? '#ffd23f' : '#ff6b5b', 2);
+        if (G.streak >= 2) banner(words[Math.min(G.streak, 6)], '#ffb03a', 2.2, 'big');
+        play('kill');
+      }
+      break;
+    }
+    case 'spawn': {
+      if (e.id === G.id) {
+        Object.assign(me, {
+          x: e.x,
+          y: e.y,
+          px: e.x,
+          py: e.y,
+          vx: 0,
+          vy: 0,
+          fuel: FUEL_MAX,
+          alive: true,
+          life: e.life,
+          hp: MAX_HP,
+          hpTrail: MAX_HP,
+          reloadEnd: 0,
+          spawnT: G.t,
+          stunUntil: 0,
+          burstLeft: 0,
+          prot: true,
+        });
+        G.cam.x = e.x;
+        G.cam.y = e.y;
+        play('spawn');
+        for (let i = 0; i < 14; i++) {
+          const a = Math.random() * Math.PI * 2;
+          part({
+            type: 'glow',
+            x: e.x + Math.cos(a) * 20,
+            y: e.y + Math.sin(a) * 28,
+            vx: -Math.cos(a) * 60,
+            vy: -Math.sin(a) * 60,
+            life: 0.5,
+            size: 10,
+            color: '#8fd8ff',
+          });
+        }
+      } else {
+        const o = G.others.get(e.id);
+        if (o) o.buf.length = 0;
+      }
+      break;
+    }
+    case 'gone': {
+      const o = G.others.get(e.id);
+      if (o) {
+        o.buf.length = 0;
+        o.alive = false;
+      }
+      break;
+    }
+    case 'pk':
+      G.pickups.set(e.pk.id, e.pk);
+      break;
+    case 'pkdel':
+      G.pickups.delete(e.id);
+      break;
+    case 'roster':
+      setRoster(e.players);
+      if (e.ts) G.ts = e.ts;
+      break;
+    case 'chat':
+      G.chat.push({
+        id: e.id,
+        m: e.m,
+        t: G.t,
+        name: e.id ? nameOf(e.id) : '',
+        color: e.id ? colorOf(e.id) : '#ffd166',
+      });
+      if (G.chat.length > 7) G.chat.shift();
+      if (e.id) play('beep');
+      break;
+    case 'end':
+      G.state = 'ended';
+      G.standings = e.standings;
+      G.endAt = G.t + e.next;
+      G.ts = e.ts || G.ts;
+      G.winTeam = e.winTeam;
+      G.projs.length = 0;
+      G.myVote = null;
+      if (e.vote) {
+        G.vote = e.vote;
+        showVoteBar(!G.paused);
+      }
+      break;
+    case 'vote':
+      G.vote = { opts: e.opts, counts: e.counts, current: e.current };
+      if (G.state === 'ended' && !G.paused) renderVoteBar();
+      break;
+    case 'start':
+      G.state = 'playing';
+      G.standings = null;
+      G.timeLeft = e.timeLeft;
+      G.ts = [0, 0];
+      G.vote = null;
+      G.myVote = null;
+      showVoteBar(false);
+      if (e.map && e.map !== G.map?.id) {
+        loadMap(e.map);
+        G.parts.length = 0;
+        G.beams.length = 0;
+        G.projs.length = 0;
+        banner(G.map.name.toUpperCase(), '#ffd166', 2.2, 'mid');
+      }
+      G.pickups = new Map(e.pickups.map((p) => [p.id, p]));
+      me.alive = false;
+      me.deathAt = 0;
+      me.killer = null;
+      G.corpses.length = 0;
+      if (G.world?.decals) G.world.decals.length = 0;
+      banner('FIGHT!', '#ffb03a', 1.6, 'big');
+      break;
+  }
+}
+
+// =================================================================== FX
+function addShake(v) {
+  if (settings.shake) G.shake = Math.max(G.shake, v);
+}
+function part(o) {
+  if (G.parts.length >= quality.partMax) return;
+  o.max = o.life;
+  if (o.vx === undefined) o.vx = 0;
+  if (o.vy === undefined) o.vy = 0;
+  if (o.grav === undefined) o.grav = 0;
+  if (o.drag === undefined) o.drag = 1;
+  if (o.size === undefined) o.size = 3;
+  if (o.type === undefined) o.type = 'sq';
+  G.parts.push(o);
+}
+function sparks(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2,
+      s = 80 + Math.random() * 260;
+    part({
+      x,
+      y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s,
+      life: 0.2 + Math.random() * 0.25,
+      size: 2,
+      color,
+      grav: 600,
+    });
+  }
+}
+function blood(x, y, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2,
+      s = 60 + Math.random() * 220;
+    part({
+      x,
+      y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s - 80,
+      life: 0.5 + Math.random() * 0.5,
+      size: 2 + Math.random() * 3,
+      color: Math.random() < 0.5 ? '#b3121e' : '#7a0b12',
+      grav: 900,
+      col: true,
+    });
+  }
+}
+function dust(x, y, n, spread = 1) {
+  const c = G.theme.props === 'snow' ? '#ffffff' : G.theme.urban ? '#9a9cb0' : '#c8b8a0';
+  for (let i = 0; i < n; i++)
+    part({
+      type: 'smoke',
+      x: x + (Math.random() - 0.5) * 20 * spread,
+      y,
+      vx: (Math.random() - 0.5) * 120 * spread,
+      vy: -20 - Math.random() * 40,
+      drag: 0.92,
+      life: 0.5 + Math.random() * 0.3,
+      size: 5 + Math.random() * 4,
+      color: c,
+      a: 0.4,
+    });
+}
+function gibs(x, y, color) {
+  blood(x, y, 22);
+  for (let i = 0; i < 6; i++) {
+    const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.4,
+      s = 200 + Math.random() * 300;
+    part({
+      x,
+      y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s,
+      life: 1 + Math.random() * 0.6,
+      size: 4 + Math.random() * 3,
+      color: i < 3 ? color : '#2b2f36',
+      grav: 1100,
+      col: true,
+    });
+  }
+  for (let i = 0; i < 5; i++)
+    part({
+      type: 'smoke',
+      x: x + (Math.random() - 0.5) * 20,
+      y: y + (Math.random() - 0.5) * 30,
+      vy: -30,
+      life: 0.8,
+      size: 10,
+      color: '#555',
+    });
+}
+function addCorpse(b, color) {
+  G.corpses.push({
+    x: b.x,
+    y: b.y,
+    vx: (b.vx || 0) * 0.5 + (Math.random() - 0.5) * 200,
+    vy: Math.min(0, b.vy || 0) - 250,
+    rot: 0,
+    vr: (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 4),
+    aim: b.aim || 0,
+    color,
+    t: 0,
+    rest: false,
+  });
+  if (G.corpses.length > 10) G.corpses.shift();
+}
+function floatText(x, y, text, color, size) {
+  part({ type: 'text', x, y, vy: -70, drag: 0.96, life: 0.9, text, color, size });
+}
+function muzzleFx(x, y, a, w) {
+  const W = WEAPONS[w];
+  if (W.kind === 'flame') return;
+  const col = W.kind === 'plasma' ? '#c08bff' : W.kind === 'rail' ? '#8fe3ff' : '#ffcf6a';
+  part({
+    type: 'glow',
+    x: x + Math.cos(a) * 6,
+    y: y + Math.sin(a) * 6,
+    life: 0.07,
+    size: W.kind === 'rocket' ? 40 : 22 + W.shake * 3,
+    color: col,
+  });
+  if (W.kind === 'bullet') {
+    part({
+      x: x - Math.cos(a) * 18,
+      y,
+      vx: -Math.cos(a) * 60 + (Math.random() - 0.5) * 80,
+      vy: -160 - Math.random() * 80,
+      life: 1.2,
+      size: 2.5,
+      color: '#d9b44a',
+      grav: 1100,
+      col: true,
+      bounce: true,
+    });
+    part({
+      type: 'smoke',
+      x: x + Math.cos(a) * 6,
+      y: y + Math.sin(a) * 6,
+      vx: Math.cos(a) * 50 + (Math.random() - 0.5) * 30,
+      vy: Math.sin(a) * 50 - 20,
+      drag: 0.9,
+      life: 0.28,
+      size: 4,
+      color: '#cfd6df',
+      a: 0.28,
+    });
+  }
+  if (W.kind === 'rocket' || W.kind === 'lobber')
+    for (let i = 0; i < 6; i++)
+      part({
+        type: 'smoke',
+        x: x - Math.cos(a) * 50,
+        y: y - Math.sin(a) * 50,
+        vx: -Math.cos(a) * 100 + (Math.random() - 0.5) * 60,
+        vy: -Math.sin(a) * 100 + (Math.random() - 0.5) * 60,
+        life: 0.6,
+        size: 8,
+        color: '#bbb',
+      });
+}
+function explosionFx(x, y, r) {
+  part({ type: 'glow', x, y, life: 0.22, size: r * 1.6, color: '#fff2c0' });
+  part({ type: 'ring', x, y, life: 0.35, size: r * 1.2, color: '#ffd28a' });
+  const n = quality.partMax > 800 ? 1 : 0.5;
+  for (let i = 0; i < 22 * n; i++) {
+    const a = Math.random() * Math.PI * 2,
+      s = Math.random() * r * 3.2;
+    part({
+      type: 'glow',
+      x,
+      y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s,
+      drag: 0.9,
+      life: 0.25 + Math.random() * 0.35,
+      size: 16 + Math.random() * 20,
+      color: Math.random() < 0.5 ? '#ff9a2e' : '#ff5a1f',
+    });
+  }
+  for (let i = 0; i < 14 * n; i++) {
+    const a = Math.random() * Math.PI * 2,
+      s = Math.random() * r * 1.5;
+    part({
+      type: 'smoke',
+      x,
+      y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s - 40,
+      drag: 0.94,
+      life: 0.9 + Math.random() * 0.8,
+      size: 12 + Math.random() * 12,
+      color: '#444',
+    });
+  }
+  for (let i = 0; i < 12 * n; i++) {
+    const a = Math.random() * Math.PI * 2,
+      s = 200 + Math.random() * 400;
+    part({
+      x,
+      y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s - 150,
+      life: 0.6 + Math.random() * 0.6,
+      size: 3 + Math.random() * 3,
+      color: G.theme.dirtDark,
+      grav: 1200,
+      col: true,
+    });
+  }
+  G.world.addDecal('scorch', x, y, r * 0.45);
+  const d = Math.hypot(x - G.me.x, y - G.me.y);
+  addShake(Math.max(0, 18 - d / 40));
+  if (d < 500) input.rumble(Math.max(0.2, 1 - d / 500), 0.6, 300);
+  play('boom', ...rel(x, y));
+}
+function plasmaFx(x, y, r) {
+  part({ type: 'glow', x, y, life: 0.2, size: r * 1.6, color: '#c08bff' });
+  part({ type: 'ring', x, y, life: 0.25, size: r, color: '#e3ccff' });
+  for (let i = 0; i < 8; i++) {
+    const a = Math.random() * Math.PI * 2,
+      s = 100 + Math.random() * 200;
+    part({
+      type: 'glow',
+      x,
+      y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s,
+      drag: 0.9,
+      life: 0.3,
+      size: 8,
+      color: '#b26bff',
+    });
+  }
+  play('plasmahit', ...rel(x, y));
+}
+function empFx(x, y, r) {
+  part({ type: 'glow', x, y, life: 0.3, size: r * 1.4, color: '#5fd0ff' });
+  part({ type: 'ring', x, y, life: 0.45, size: r * 1.3, color: '#bdeeff' });
+  part({ type: 'ring', x, y, life: 0.3, size: r * 0.8, color: '#5fd0ff' });
+  for (let i = 0; i < 12; i++)
+    part({
+      type: 'bolt',
+      x,
+      y,
+      a0: Math.random() * Math.PI * 2,
+      life: 0.25 + Math.random() * 0.2,
+      size: r * 0.8,
+      color: '#a8e8ff',
+    });
+  const d = Math.hypot(x - G.me.x, y - G.me.y);
+  addShake(Math.max(0, 8 - d / 60));
+  play('emp', ...rel(x, y));
+}
+function banner(text, color, dur, size = 'mid') {
+  G.banners.push({ text, color, t: G.t, dur, size });
+  if (G.banners.length > 3) G.banners.shift();
+}
+
+function spawnProj(w, x, y, a, owner, key, evx = 0, evy = 0) {
+  const W = WEAPONS[w];
+  const life = projLife(W);
+  const b = {
+    type: W.kind,
+    w,
+    key,
+    owner,
+    x,
+    y,
+    vx: Math.cos(a) * W.speed,
+    vy: Math.sin(a) * W.speed,
+    life,
+    max: life,
+    bounces: 0,
+  };
+  if (W.kind === 'lobber') {
+    b.vx += evx;
+    b.vy += evy;
+  }
+  G.projs.push(b);
+}
+
+// =================================================================== LOCAL ACTIONS
+function curW() {
+  const s = G.me.slots[G.me.cur];
+  return s ? WEAPONS[s.id] : null;
+}
+
+function startReload() {
+  const me = G.me,
+    s = me.slots[me.cur];
+  if (!s || me.reloadEnd) return;
+  const W = WEAPONS[s.id];
+  if (s.mag >= W.mag || s.reserve === 0) return;
+  me.reloadEnd = G.t + W.reload;
+  me.burstLeft = 0;
+  act({ t: 'reload' });
+  play('reload');
+}
+function finishReload() {
+  const me = G.me,
+    s = me.slots[me.cur];
+  me.reloadEnd = 0;
+  if (!s) return;
+  const W = WEAPONS[s.id],
+    need = W.mag - s.mag;
+  if (s.reserve < 0) s.mag = W.mag;
+  else {
+    const take = Math.min(need, s.reserve);
+    s.mag += take;
+    s.reserve -= take;
+  }
+}
+function swapTo(c) {
+  const me = G.me;
+  if (c === me.cur || !me.slots[c]) return;
+  me.cur = c;
+  me.reloadEnd = 0;
+  me.lastSwap = G.t;
+  me.burstLeft = 0;
+  me.nextFire = Math.max(me.nextFire, G.t + 0.15);
+  act({ t: 'swap', c });
+  play('reload');
+}
+
+function tryFire(inp) {
+  const me = G.me,
+    s = me.slots[me.cur];
+  if (!s) return;
+  const W = WEAPONS[s.id];
+  if (inp.firePress) me.fireBuf = 0.15;
+  // stick-fire repeats semi-autos at their fire rate, like holding a trigger on an auto
+  let want = W.auto ? inp.fire : me.fireBuf > 0 || inp.stickFire;
+  if (W.burst && me.burstLeft > 0) want = true;
+  if (!want || me.reloadEnd || G.t < me.nextFire) return;
+  if (s.mag <= 0) {
+    me.burstLeft = 0;
+    if (s.reserve !== 0) startReload();
+    else if (me.slots[1 - me.cur]) swapTo(1 - me.cur);
+    else if (inp.firePress) play('empty');
+    return;
+  }
+  if (W.burst) {
+    if (me.burstLeft <= 0) me.burstLeft = W.burst;
+    me.burstLeft--;
+    me.nextFire = G.t + (me.burstLeft > 0 ? 1 / W.rate : W.burstDelay + 1 / W.rate);
+  } else me.nextFire = G.t + 1 / W.rate;
+  me.fireBuf = 0;
+  s.mag--;
+  me.lastFire = G.t;
+  me.prot = false;
+  const a = me.aim,
+    m = muzzle(me.x, me.y, a, s.id),
+    seq = me.seq++;
+  let ox = m.x,
+    oy = m.y;
+  if (solidPx(G.map, ox, oy) || !lineOfSight(G.map, me.x, me.y - 8, ox, oy)) {
+    ox = me.x;
+    oy = me.y - 8;
+  }
+  const key = G.id + ':' + seq;
+  me.recoil = 3 + W.shake;
+  addShake(W.shake * 0.8);
+  if (W.kind === 'rail') {
+    const ex = ox + Math.cos(a) * W.range,
+      ey = oy + Math.sin(a) * W.range;
+    const tt = segTiles(G.map, ox, oy, ex, ey),
+      t = tt < 0 ? 1 : tt;
+    const x1 = ox + (ex - ox) * t,
+      y1 = oy + (ey - oy) * t;
+    G.beams.push({ x0: ox, y0: oy, x1, y1, life: 0.35, max: 0.35 });
+    sparks(x1, y1, '#9be8ff', 10);
+    act({ t: 'fire', w: s.id, x: +ox.toFixed(1), y: +oy.toFixed(1), a: +a.toFixed(4), s: seq });
+    muzzleFx(ox, oy, a, s.id);
+  } else {
+    const as = [];
+    for (let i = 0; i < W.pellets; i++) as.push(a + (Math.random() * 2 - 1) * W.spread);
+    for (const ang of as) spawnProj(s.id, ox, oy, ang, G.id, key, me.vx * 0.3, me.vy * 0.3);
+    act({
+      t: 'fire',
+      w: s.id,
+      x: +ox.toFixed(1),
+      y: +oy.toFixed(1),
+      a: +a.toFixed(4),
+      as: as.map((v) => +v.toFixed(4)),
+      s: seq,
+    });
+    muzzleFx(ox, oy, a, s.id);
+  }
+  if (W.kind !== 'flame' || Math.random() < 0.25) play(W.snd);
+  if (s.id === 'shotgun' || s.id === 'rocket') {
+    me.vx -= Math.cos(a) * 160;
+    me.vy -= Math.sin(a) * 120;
+  }
+  input.rumble(W.shake / 8, W.shake / 6, 60 + W.shake * 15);
+  if (s.mag === 0 && s.reserve !== 0) {
+    const myG = G,
+      myLife = me.life,
+      myCur = me.cur,
+      myId = s.id;
+    setTimeout(() => {
+      if (
+        G === myG &&
+        G.me.alive &&
+        G.me.life === myLife &&
+        G.me.cur === myCur &&
+        G.me.slots[myCur]?.id === myId &&
+        G.me.slots[myCur].mag === 0 &&
+        !G.me.reloadEnd &&
+        !G.paused
+      )
+        startReload();
+    }, 220);
+  }
+}
+
+function throwNade() {
+  const me = G.me;
+  let type = me.nadeSel;
+  if (!me.nades[type]) type = NADE_TYPES.find((t) => me.nades[t] > 0);
+  if (!type) {
+    play('empty');
+    return;
+  }
+  me.nadeSel = type;
+  me.nades[type]--;
+  me.lastThrow = G.t;
+  me.prot = false;
+  const seq = me.seq++,
+    a = me.aim,
+    Gd = GRENADES[type];
+  G.projs.push({
+    type: 'grenade',
+    nade: type,
+    key: G.id + ':' + seq,
+    x: me.x,
+    y: me.y - 10,
+    vx: Math.cos(a) * Gd.speed + me.vx * 0.4,
+    vy: Math.sin(a) * Gd.speed + me.vy * 0.4,
+    life: Gd.fuse + 0.5,
+    owner: G.id,
+  });
+  act({ t: 'gren', n: type, a: +a.toFixed(4), s: seq });
+  play('throw');
+  if (!me.nades[type]) me.nadeSel = NADE_TYPES.find((t) => me.nades[t] > 0) || type;
+}
+function cycleNade() {
+  const me = G.me,
+    i = NADE_TYPES.indexOf(me.nadeSel);
+  for (let k = 1; k <= NADE_TYPES.length; k++) {
+    const t = NADE_TYPES[(i + k) % NADE_TYPES.length];
+    if (me.nades[t] > 0 || k === NADE_TYPES.length) {
+      me.nadeSel = t;
+      break;
+    }
+  }
+  play('beep');
+}
+
+// =================================================================== SIMULATION
+function aimFromInput(inp) {
+  const me = G.me;
+  if (inp.padAim !== null) {
+    let a = inp.padAim;
+    const as = ASSIST[input.device === 'touch' ? controls.feel.touchAssist : controls.feel.padAssist];
+    if (as) {
+      let best = null,
+        bd = as.cone;
+      for (const o of G.others.values()) {
+        if (!o.alive || o.prot || !isEnemyId(o.id)) continue;
+        const dx = o.x - me.x,
+          dy = o.y - 6 - (me.y - 8),
+          d = Math.hypot(dx, dy);
+        if (d > 1100) continue;
+        const diff = Math.abs(angleDiff(Math.atan2(dy, dx), a));
+        if (diff < bd && lineOfSight(G.map, me.x, me.y - 8, o.x, o.y - 6)) {
+          bd = diff;
+          best = Math.atan2(dy, dx);
+        }
+      }
+      if (best !== null) a += angleDiff(best, a) * as.pull;
+    }
+    return a;
+  }
+  const scale = CW / G.viewW;
+  const wx = (input.mouse.x * dpr - CW / 2) / scale + (G.view?.cx ?? G.cam.x);
+  const wy = (input.mouse.y * dpr - CH / 2) / scale + (G.view?.cy ?? G.cam.y);
+  return Math.atan2(wy - (me.y - 8), wx - me.x);
+}
+
+function fixedStep(inp) {
+  const me = G.me,
+    dt = STEP,
+    map = G.map;
+  if (me.alive) {
+    me.px = me.x;
+    me.py = me.y;
+    const stunned = G.t < me.stunUntil;
+    const live = G.state === 'playing' && !G.paused;
+    const wantJet = inp.jet || (inp.airJet && !me.onGround);
+    const i2 = live
+      ? { mx: inp.mx * (stunned ? STUN_MOVE : 1), jet: wantJet && !stunned, down: inp.down, jx: inp.jx, jy: inp.jy }
+      : { mx: 0, jet: false, down: false };
+    const vyBefore = me.vy;
+    stepBody(me, i2, dt, map);
+    if (me.onGround && !me.wasGround && vyBefore > 450) {
+      dust(me.x, me.y + PH / 2, 6, 1.2);
+      play('bounce');
+    }
+    if (me.onGround && Math.abs(me.vx) > 200 && Math.random() < 0.08)
+      dust(me.x - Math.sign(me.vx) * 8, me.y + PH / 2, 1, 0.5);
+    me.wasGround = me.onGround;
+    if (me.onGround && Math.abs(me.vx) > 20) me.phase += Math.abs(me.vx) * dt * 0.06;
+    me.jetA = me.jetting && i2.jx !== undefined ? Math.atan2(i2.jy, i2.jx) : -Math.PI / 2;
+    if (me.jetting) jetFx(me.x, me.y, me.aim, 0.6, me.jetA);
+    if (stunned && Math.random() < 0.3)
+      part({ type: 'bolt', x: me.x, y: me.y - 10, a0: Math.random() * 6.28, life: 0.15, size: 30, color: '#a8e8ff' });
+  }
+  for (const o of G.others.values()) {
+    if (!o.alive) continue;
+    if (o.jet) jetFx(o.x, o.y, o.aim, 0.45, o.jetA);
+    if (o.onGround && !o.wasGround && o.landV > 450) dust(o.x, o.y + PH / 2, 5);
+    o.wasGround = o.onGround;
+    o.landV = o.vy;
+  }
+  if (G.hazSurf.length && Math.random() < 0.5) {
+    const i = G.hazSurf[Math.floor(Math.random() * G.hazSurf.length)];
+    const x = (i % map.w) * TILE + Math.random() * TILE,
+      y = Math.floor(i / map.w) * TILE + 4;
+    if (Math.abs(x - G.cam.x) < G.viewW)
+      part({ type: 'glow', x, y, vy: -30 - Math.random() * 40, life: 0.6, size: 6, color: G.theme.hazard });
+  }
+  stepProjectiles(dt);
+  const parts = G.parts;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    p.life -= dt;
+    p.vy += p.grav * dt;
+    p.vx *= p.drag;
+    p.vy *= p.drag;
+    const nx = p.x + p.vx * dt,
+      ny = p.y + p.vy * dt;
+    if (p.col && solidPx(map, nx, ny)) {
+      if (p.bounce && Math.abs(p.vy) > 60) {
+        p.vy *= -0.35;
+        p.vx *= 0.6;
+      } else {
+        p.vx = 0;
+        p.vy = 0;
+        p.grav = 0;
+      }
+    } else {
+      p.x = nx;
+      p.y = ny;
+    }
+  }
+  let w = 0;
+  for (let i = 0; i < parts.length; i++) if (parts[i].life > 0) parts[w++] = parts[i];
+  parts.length = w;
+  for (const bm of G.beams) bm.life -= dt;
+  if (G.beams.length) G.beams = G.beams.filter((b) => b.life > 0);
+  for (const c of G.corpses) {
+    c.t += dt;
+    if (c.rest) continue;
+    c.vy += 1500 * dt;
+    const nx = c.x + c.vx * dt;
+    if (!solidPx(map, nx, c.y)) c.x = nx;
+    else c.vx = 0;
+    if (c.vy > 0 && solidPx(map, c.x, c.y + 12 + c.vy * dt)) {
+      c.vy = 0;
+      c.vx *= 0.5;
+      if (Math.abs(c.vx) < 30) {
+        c.rest = true;
+        c.rot = ((c.vr > 0 ? 1 : -1) * Math.PI) / 2;
+        c.y = Math.floor((c.y + 12 + 4) / TILE) * TILE - 11;
+      }
+    } else c.y += c.vy * dt;
+    c.rot += c.vr * dt;
+  }
+  if (G.corpses.length && G.corpses[0].t > 6) G.corpses.shift();
+  G.world.updateDecals(dt);
+}
+
+// Exhaust leaves the nozzle opposite to the thrust direction (jetA, default straight up).
+function jetFx(x, y, aim, chance, jetA = -Math.PI / 2) {
+  if (Math.random() > chance) return;
+  const ex = -Math.cos(jetA),
+    ey = -Math.sin(jetA);
+  const fx = x - (Math.cos(aim) >= 0 ? 1 : -1) * 13 + ex * 7,
+    fy = y + 9 + ey * 7;
+  const sp = 220 + Math.random() * 100;
+  part({
+    type: 'glow',
+    x: fx,
+    y: fy,
+    vx: ex * sp + (Math.random() - 0.5) * 40,
+    vy: ey * sp + (Math.random() - 0.5) * 40,
+    life: 0.18,
+    size: 11,
+    color: '#ff9a2e',
+  });
+  if (Math.random() < 0.3)
+    part({
+      type: 'smoke',
+      x: fx + ex * 6,
+      y: fy + ey * 6,
+      vx: ex * 120 + (Math.random() - 0.5) * 30,
+      vy: ey * 120 + (Math.random() - 0.5) * 30,
+      drag: 0.92,
+      life: 0.6,
+      size: 6,
+      color: '#999',
+      a: 0.25,
+    });
+  if (ey > 0.5 && solidPx(G.map, x, y + PH / 2 + 50) && Math.random() < 0.25)
+    dust(x, Math.floor((y + PH / 2 + 50) / TILE) * TILE, 1, 1.5);
+}
+
+function stepProjectiles(dt) {
+  const map = G.map;
+  // compacted in place and one shared list of live bodies: no garbage per bullet per step (phones stutter on GC)
+  const keep = G.projs;
+  let w = 0;
+  const live = liveBodies();
+  for (const b of G.projs) {
+    b.life -= dt;
+    if (b.type === 'grenade' && b.nade === 'sticky') {
+      if (b.stickTo) {
+        const o = bodyPos(b.stickTo);
+        if (o) {
+          b.x = o.x + b.sx;
+          b.y = o.y + b.sy;
+        } else {
+          b.stickTo = 0;
+          b.vx = 0;
+          b.vy = 0;
+        }
+      } else if (!b.stuck) {
+        b.vy += 1200 * dt;
+        const x1 = b.x + b.vx * dt,
+          y1 = b.y + b.vy * dt;
+        const tt = segTiles(map, b.x, b.y, x1, y1);
+        if (tt >= 0) {
+          b.x += (x1 - b.x) * tt;
+          b.y += (y1 - b.y) * tt;
+          b.stuck = true;
+        } else {
+          b.x = x1;
+          b.y = y1;
+        }
+      }
+      if (b.life > -0.4) keep[w++] = b;
+      continue;
+    }
+    if (b.type === 'grenade' || b.type === 'lobber') {
+      const vx0 = b.vx,
+        vy0 = b.vy;
+      if (stepBouncer(b, dt, map) && Math.hypot(b.vx - vx0, b.vy - vy0) > 120) play('bounce', ...rel(b.x, b.y));
+      if (b.life > -0.4) keep[w++] = b;
+      continue;
+    }
+    if (b.type === 'disc') {
+      const ox = b.x,
+        oy = b.y;
+      const n = stepDisc(b, dt, map);
+      if (n) {
+        b.bounces += n;
+        sparks(b.x, b.y, '#e6e9ee', 5);
+        play('bounce', ...rel(b.x, b.y));
+      }
+      let hit = false;
+      for (const o of live) {
+        if (o.id === b.owner || !isEnemyOf(b.owner, o.id)) continue;
+        if (segBox(ox, oy, b.x, b.y, o.x - PW / 2, o.y - PH / 2, o.x + PW / 2, o.y + PH / 2) >= 0) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit && b.life > 0 && b.bounces <= WEAPONS.ripper.bounces) keep[w++] = b;
+      continue;
+    }
+    if (b.type === 'flame') {
+      b.vy -= 300 * dt;
+      b.vx *= 0.985;
+      b.vy *= 0.985;
+    }
+    if (b.type === 'rocket' && !b.stuck) {
+      if (Math.hypot(b.vx, b.vy) < WEAPONS.rocket.maxSpeed) {
+        b.vx *= 1.012;
+        b.vy *= 1.012;
+      }
+      part({
+        type: 'smoke',
+        x: b.x,
+        y: b.y,
+        vx: (Math.random() - 0.5) * 30,
+        vy: (Math.random() - 0.5) * 30,
+        drag: 0.95,
+        life: 0.7,
+        size: 6,
+        color: '#aaa',
+      });
+    }
+    if (b.type === 'plasma' && Math.random() < 0.5)
+      part({ type: 'glow', x: b.x, y: b.y, life: 0.2, size: 8, color: '#9a5bff' });
+    const x1 = b.x + b.vx * dt,
+      y1 = b.y + b.vy * dt;
+    const tt = segTiles(map, b.x, b.y, x1, y1);
+    let hit = false;
+    if (b.type === 'bullet' || b.type === 'plasma') {
+      for (const o of live) {
+        if (o.id === b.owner || !isEnemyOf(b.owner, o.id)) continue;
+        const t = segBox(b.x, b.y, x1, y1, o.x - PW / 2, o.y - PH / 2, o.x + PW / 2, o.y + PH / 2);
+        if (t >= 0 && (tt < 0 || t <= tt)) {
+          hit = true;
+          break;
+        }
+      }
+    }
+    if (hit) continue;
+    if (tt >= 0) {
+      const hx = b.x + (x1 - b.x) * tt,
+        hy = b.y + (y1 - b.y) * tt;
+      if (b.type === 'bullet') {
+        sparks(hx, hy, '#ffe08a', 4);
+        G.world.addDecal('hole', hx, hy);
+        if (Math.random() < 0.3)
+          part({ type: 'smoke', x: hx, y: hy, vy: -20, life: 0.4, size: 4, color: '#bbb', a: 0.3 });
+      }
+      if (b.type === 'rocket' || b.type === 'plasma') {
+        b.x = hx;
+        b.y = hy;
+        b.vx = b.vy = 0;
+        b.life = Math.min(b.life, 0.3);
+        b.stuck = true;
+        keep[w++] = b;
+      }
+      continue;
+    }
+    if (!b.stuck) {
+      b.x = x1;
+      b.y = y1;
+    }
+    if (b.life > 0) keep[w++] = b;
+  }
+  keep.length = w;
+}
+
+const liveList = [],
+  meBody = { id: 0, x: 0, y: 0 };
+function liveBodies() {
+  const me = G.me;
+  liveList.length = 0;
+  if (me.alive) {
+    meBody.id = G.id;
+    meBody.x = me.x;
+    meBody.y = me.y;
+    liveList.push(meBody);
+  }
+  for (const o of G.others.values()) if (o.alive) liveList.push(o);
+  return liveList;
+}
+
+function updateOthers(dt) {
+  const rt = performance.now() - INTERP_MS;
+  for (const o of G.others.values()) {
+    const buf = o.buf;
+    if (!buf.length) {
+      o.alive = false;
+      continue;
+    }
+    let a = buf[0],
+      b = buf[buf.length - 1];
+    for (let i = buf.length - 1; i > 0; i--)
+      if (buf[i - 1].t <= rt) {
+        a = buf[i - 1];
+        b = buf[i];
+        break;
+      }
+    let k = b.t === a.t ? 1 : (rt - a.t) / (b.t - a.t);
+    k = Math.max(0, Math.min(1, k));
+    if (!a.alive || !b.alive) {
+      const s = k > 0.5 ? b : a;
+      o.x = s.x;
+      o.y = s.y;
+      o.vx = s.vx;
+      o.vy = s.vy;
+      o.aim = s.aim;
+      o.alive = s.alive;
+    } else {
+      o.x = a.x + (b.x - a.x) * k;
+      o.y = a.y + (b.y - a.y) * k;
+      o.vx = a.vx + (b.vx - a.vx) * k;
+      o.vy = a.vy + (b.vy - a.vy) * k;
+      o.aim = a.aim + angleDiff(b.aim, a.aim) * k;
+      o.alive = true;
+    }
+    o.jet = b.jet;
+    o.jetA = b.ja;
+    o.prot = b.prot;
+    o.reloading = b.reloading;
+    o.hp = b.hp;
+    o.w = b.w;
+    o.stun = b.stun;
+    o.onGround = b.ground;
+    if (o.onGround) o.phase += Math.abs(o.vx) * dt * 0.06;
+    o.meleeT = Math.max(0, o.meleeT - dt);
+    o.recoil = Math.max(0, o.recoil - dt * 40);
+    o.flash = Math.max(0, o.flash - dt);
+    const r = G.roster.get(o.id);
+    o.name = r?.name ?? '';
+    o.color = r?.color ?? '#aaa';
+    o.mate = isMate(o.id);
+  }
+}
+
+// =================================================================== MAIN LOOP
+let lastFrameMs = 0,
+  lastIdleDraw = 0,
+  lastGameDraw = 0;
+// any user gesture may (re)start sound: a gamepad PLAY can't, and iOS interruptions need a tap or key
+for (const ev of ['pointerdown', 'keydown', 'touchend'])
+  addEventListener(
+    ev,
+    () => {
+      if (G && !document.hidden) resumeAudio();
+    },
+    true,
+  );
+// iOS Safari ignores user-scalable=no: block pinch-zoom while a match is on screen
+document.addEventListener('gesturestart', (e) => {
+  if (G) e.preventDefault();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    setJet(false);
+    suspendAudio();
+  } else if (G) resumeAudio();
+});
+
+function frame(nowMs) {
+  if (nowMs !== undefined) requestAnimationFrame(frame);
+  else nowMs = performance.now();
+  lastFrameMs = performance.now();
+  if (!G) {
+    if (document.hidden) return;
+    if (nowMs - lastIdleDraw >= 48) {
+      lastIdleDraw = nowMs;
+      drawIdle(nowMs / 1000);
+    }
+    input.setLockWanted(false);
+    if (controlsOpen()) controlsNav();
+    else if (overlayNav($('menu')).start) startGame();
+    return;
+  }
+  const t0 = performance.now();
+  const realDt = Math.max(0, (nowMs - G.last) / 1000),
+    dt = Math.min(0.1, realDt);
+  G.last = nowMs;
+  G.t += dt;
+  // hidden tabs only get a frame about once a second: keep the clock (respawn, next-match countdown) on real time
+  if (document.hidden) G.t += Math.min(30, realDt) - dt;
+  if (!G.map) {
+    // still connecting: Esc / Start cancels, and a socket that hangs is closed (which retries or gives up)
+    if (input.poll().menu) {
+      leaveGame();
+      return;
+    }
+    if (G.ws && G.ws.readyState === 0 && nowMs - G.connectAt > 10000) {
+      try {
+        G.ws.close();
+      } catch {
+        /* socket already closed */
+      }
+    }
+    if (!document.hidden) drawConnecting();
+    return;
+  }
+
+  input.aimHint = G.me.aim;
+  const inp = input.poll();
+  const me = G.me;
+  if (inp.perf) {
+    settings.fps = !settings.fps;
+    $('optFps').checked = settings.fps;
+    saveSettings();
+  }
+  if (inp.menu && !G.chatOpen && !controlsOpen()) setPaused(!G.paused);
+  if (controlsOpen()) controlsNav();
+  else if (G.paused) {
+    const nav = overlayNav($('pause'));
+    if (nav.back) setPaused(false);
+  }
+  input.setLockWanted(G.state === 'playing' && !G.paused && !controlsOpen());
+  if (inp.chat && canChat()) openChat();
+  const active = !G.paused && G.state === 'playing' && me.alive;
+  if (!G.paused) me.aim = aimFromInput(inp);
+
+  if (active) {
+    me.fireBuf = Math.max(0, me.fireBuf - dt);
+    if (me.reloadEnd && G.t >= me.reloadEnd) finishReload();
+    if (inp.swap) swapTo(1 - me.cur);
+    if (inp.slot >= 0) swapTo(inp.slot);
+    if (inp.reload) startReload();
+    if (inp.pickup) act({ t: 'pickup' });
+    if (inp.nade) cycleNade();
+    if (inp.grenade) throwNade();
+    if (inp.melee && G.t - me.lastMelee > MELEE.cooldown) {
+      me.lastMelee = G.t;
+      me.meleeT = 0.25;
+      me.prot = false;
+      act({ t: 'melee', a: +me.aim.toFixed(4) });
+      play('melee');
+    }
+    tryFire(inp);
+  }
+  if (G.state === 'ended' && !G.paused && !G.chatOpen && G.vote) {
+    if (inp.vote >= 0 && inp.vote < G.vote.opts.length) castVote(G.vote.opts[inp.vote]);
+    overlayNav($('voteBar'));
+  }
+  if (me.hpTrail > me.hp) me.hpTrail = Math.max(me.hp, me.hpTrail - dt * 45);
+  else me.hpTrail = me.hp;
+  setJet(active && me.jetting);
+  touch.setVisible(!G.paused && !G.chatOpen && G.state === 'playing' && input.device === 'touch');
+  if (touch.visible) {
+    const ts = me.slots[me.cur],
+      tw = ts ? WEAPONS[ts.id] : null;
+    touch.update({
+      scope: !!tw?.scope,
+      hasSwap: !!me.slots[1 - me.cur],
+      needReload: !!ts && ts.mag === 0 && ts.reserve !== 0 && !me.reloadEnd,
+      canPickup: me.alive && nearPickup() !== null,
+      nadeText: String(me.nades[me.nadeSel] || 0),
+    });
+  }
+  me.meleeT = Math.max(0, me.meleeT - dt);
+  me.recoil = Math.max(0, me.recoil - dt * 40);
+
+  G.acc += dt;
+  let steps = 0;
+  while (G.acc >= STEP && steps < 8) {
+    fixedStep(active ? inp : { mx: 0, jet: false, down: false });
+    G.acc -= STEP;
+    steps++;
+  }
+  if (steps === 8) G.acc = 0;
+  updateOthers(dt);
+
+  // Position updates: 30 a second while anything changes, 4 a second when standing still.
+  // (Every message a player sends counts toward the server's free daily allowance.)
+  G.sendT += dt;
+  if (!me.alive) G.outbox.length = 0; // the server ignores a dead player's actions anyway
+  if (G.sendT >= 1 / 30 && me.alive) {
+    const st = {
+      t: 'state',
+      x: +me.x.toFixed(1),
+      y: +me.y.toFixed(1),
+      vx: Math.round(me.vx),
+      vy: Math.round(me.vy),
+      a: +me.aim.toFixed(3),
+      j: me.jetting ? 1 : 0,
+      ja: +(me.jetA ?? -Math.PI / 2).toFixed(2),
+      g: me.onGround ? 1 : 0,
+      fu: Math.round(me.fuel),
+      l: me.life,
+    };
+    const p = G.lastState;
+    const same =
+      p &&
+      p.l === st.l &&
+      p.j === st.j &&
+      p.g === st.g &&
+      p.vx === st.vx &&
+      p.vy === st.vy &&
+      Math.abs(p.x - st.x) < 0.5 &&
+      Math.abs(p.y - st.y) < 0.5 &&
+      Math.abs(p.a - st.a) < 0.01 &&
+      Math.abs(p.fu - st.fu) < 8;
+    if (!same || G.sendT >= 0.25 || G.outbox.length) {
+      if (G.outbox.length) {
+        const now = performance.now();
+        st.q = G.outbox.map(({ at, ...x }) => (now - at > 0.5 ? { ...x, o: Math.round(now - at) } : x)); // o = ms ago
+        G.outbox.length = 0;
+      }
+      send(st);
+      G.lastState = st;
+      G.sendT = 0;
+    }
+  }
+  G.pingT += dt;
+  if (G.pingT > 2) {
+    G.pingT = 0;
+    send({ t: 'ping', c: performance.now(), r: G.ping || 0 });
+  }
+
+  const W = curW();
+  const scoped = active && W?.scope && inp.zoom;
+  G.viewW += ((scoped ? SCOPE_W : VIEW_W) - G.viewW) * Math.min(1, dt * 6);
+  const alpha = G.acc / STEP;
+  const rx = me.px + (me.x - me.px) * alpha,
+    ry = me.py + (me.y - me.py) * alpha;
+  let tx = G.cam.x,
+    ty = G.cam.y;
+  if (me.alive) {
+    let lx, ly;
+    if (inp.padAim !== null) {
+      const look = scoped ? 520 : 140;
+      lx = Math.cos(me.aim) * look;
+      ly = Math.sin(me.aim) * look * 0.7;
+    } else {
+      const scale = CW / G.viewW;
+      const mx = (input.mouse.x * dpr - CW / 2) / scale,
+        my = (input.mouse.y * dpr - CH / 2) / scale;
+      const mul = scoped ? 0.55 : 0.3,
+        cxMax = scoped ? 560 : 220,
+        cyMax = scoped ? 320 : 130;
+      lx = Math.max(-cxMax, Math.min(cxMax, mx * mul));
+      ly = Math.max(-cyMax, Math.min(cyMax, my * mul));
+    }
+    tx = rx + lx;
+    ty = ry + ly;
+  } else if (me.killer && G.t - me.deathAt > 0.8) {
+    const k = G.others.get(me.killer);
+    if (k && k.alive) {
+      tx = k.x;
+      ty = k.y;
+    }
+  }
+  const camK = me.alive ? 7 : 2.5;
+  G.cam.x += (tx - G.cam.x) * Math.min(1, dt * camK);
+  G.cam.y += (ty - G.cam.y) * Math.min(1, dt * camK);
+  G.shake = Math.max(0, G.shake - dt * 30);
+  G.hitMark = Math.max(0, G.hitMark - dt);
+  G.dmgFlash = Math.max(0, G.dmgFlash - dt * 1.5);
+
+  const hidden = document.hidden;
+  const shouldDraw = !hidden && (settings.quality !== 'saver' || nowMs - lastGameDraw >= 31);
+  if (shouldDraw) {
+    lastGameDraw = nowMs;
+    draw(inp, rx, ry, scoped);
+    const ms = performance.now() - t0;
+    const P = G.perf;
+    P.ms = P.ms * 0.9 + ms * 0.1;
+    P.frames++;
+    P.acc += dt;
+    if (P.acc >= 0.5) {
+      P.fps = Math.round(P.frames / P.acc);
+      P.frames = 0;
+      P.acc = 0;
+    }
+    // Frame interval only counts against quality when it is well above the display's own pace
+    // (a phone in battery saver runs at a steady 30 fps without struggling).
+    quality.minDt = Math.min(dt, (quality.minDt ?? dt) + 0.0004);
+    if (dt < 0.09) adaptQuality(ms > 10 && dt > quality.minDt * 1.5 ? Math.max(ms, dt * 1000) : ms);
+  }
+}
+
+// =================================================================== DRAW
+function draw(inp, rx, ry, scoped) {
+  const me = G.me,
+    t = G.t,
+    map = G.map,
+    world = G.world;
+  const scale = CW / G.viewW;
+  const viewH = CH / scale;
+  world.setScale(CW / VIEW_W);
+  let cx = Math.max(G.viewW / 2, Math.min(map.pw - G.viewW / 2, G.cam.x));
+  let cy = Math.max(viewH / 2, Math.min(map.ph - viewH / 2, G.cam.y));
+  if (G.viewW > map.pw) cx = map.pw / 2;
+  if (viewH > map.ph) cy = map.ph / 2;
+  G.view = { cx, cy, scale };
+  cx += (Math.random() - 0.5) * G.shake;
+  cy += (Math.random() - 0.5) * G.shake;
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  world.drawBackground(ctx, { x: cx, y: cy }, CW, CH, t);
+
+  // snap translation to whole device pixels to avoid chunk seams
+  ctx.setTransform(scale, 0, 0, scale, Math.round(CW / 2 - cx * scale), Math.round(CH / 2 - cy * scale));
+  const x0 = cx - G.viewW / 2 - 40,
+    x1 = cx + G.viewW / 2 + 40,
+    y0 = cy - viewH / 2 - 40,
+    y1 = cy + viewH / 2 + 40;
+  world.drawWorld(ctx, x0, y0, x1, y1, t);
+
+  ctx.globalCompositeOperation = 'lighter';
+  for (const pk of G.pickups.values())
+    if (pk.x > x0 && pk.x < x1 && pk.y > y0 && pk.y < y1) R.drawPickupGlow(ctx, pk, t);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  for (const pk of G.pickups.values()) if (pk.x > x0 && pk.x < x1 && pk.y > y0 && pk.y < y1) R.drawPickup(ctx, pk, t);
+
+  for (const c of G.corpses)
+    R.drawSoldier(
+      ctx,
+      {
+        x: c.x,
+        y: c.y,
+        aim: c.aim,
+        color: c.color,
+        rot: c.rot,
+        dead: true,
+        alpha: Math.max(0, Math.min(1, 6 - c.t)),
+        onGround: true,
+        vx: 0,
+      },
+      t,
+      true,
+    );
+  for (const o of G.others.values())
+    if (o.alive && o.x > x0 - 60 && o.x < x1 + 60 && o.y > y0 - 80 && o.y < y1 + 60) R.drawSoldier(ctx, o, t, false);
+  if (me.alive) {
+    R.drawSoldier(
+      ctx,
+      {
+        x: rx,
+        y: ry,
+        aim: me.aim,
+        color: G.roster.get(G.id)?.color || prefs.color,
+        jet: me.jetting,
+        jetA: me.jetA,
+        onGround: me.onGround,
+        vx: me.vx,
+        phase: me.phase,
+        w: me.slots[me.cur]?.id,
+        meleeT: me.meleeT,
+        recoil: me.recoil,
+        reloading: !!me.reloadEnd,
+        hp: me.hp,
+        name: '',
+        prot: me.prot,
+        stun: G.t < me.stunUntil,
+      },
+      t,
+      true,
+    );
+  }
+  for (const b of G.projs) if (b.x > x0 && b.x < x1 && b.y > y0 && b.y < y1) R.drawProjectile(ctx, b, t);
+  ctx.globalAlpha = 1;
+  R.drawParticles(ctx, G.parts);
+  for (const bm of G.beams) R.drawBeam(ctx, bm);
+  world.drawLights(ctx, x0, y0, x1, y1, t);
+
+  if (scoped && me.alive) {
+    const m = muzzle(rx, ry, me.aim, me.slots[me.cur].id);
+    const ex = m.x + Math.cos(me.aim) * 3200,
+      ey = m.y + Math.sin(me.aim) * 3200;
+    const tt = segTiles(map, m.x, m.y, ex, ey),
+      k = tt < 0 ? 1 : tt;
+    ctx.strokeStyle = 'rgba(255,40,40,0.55)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(m.x, m.y);
+    ctx.lineTo(m.x + (ex - m.x) * k, m.y + (ey - m.y) * k);
+    ctx.stroke();
+    ctx.fillStyle = '#ff3030';
+    ctx.beginPath();
+    ctx.arc(m.x + (ex - m.x) * k, m.y + (ey - m.y) * k, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  let chx, chy;
+  if (inp.padAim !== null) {
+    const d = scoped ? 420 : 150;
+    chx = (rx + Math.cos(me.aim) * d - cx) * scale + CW / 2;
+    chy = (ry - 8 + Math.sin(me.aim) * d - cy) * scale + CH / 2;
+  } else {
+    chx = input.mouse.x * dpr;
+    chy = input.mouse.y * dpr;
+  }
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  world.drawWeather(
+    ctx,
+    { x: cx, y: cy },
+    innerWidth,
+    innerHeight,
+    t,
+    settings.quality === 'saver' ? 0.45 : quality.res,
+  );
+  drawHUD(inp, chx / dpr, chy / dpr, scale / dpr, cx, cy);
+}
+
+let vigCache = null;
+function drawHUD(inp, chx, chy, scale, cx, cy) {
+  const me = G.me,
+    t = G.t;
+  let W = innerWidth,
+    H = innerHeight;
+  const low = me.alive ? Math.max(0, (40 - me.hp) / 40) : 0;
+  const vg = Math.max(G.dmgFlash, low * (0.5 + 0.2 * Math.sin(t * 5)));
+  if (vg > 0.01) {
+    if (!vigCache) {
+      vigCache = document.createElement('canvas');
+      vigCache.width = 256;
+      vigCache.height = 256;
+      const g = vigCache.getContext('2d');
+      const gr = g.createRadialGradient(128, 128, 76, 128, 128, 180);
+      gr.addColorStop(0, 'rgba(180,0,0,0)');
+      gr.addColorStop(1, 'rgba(180,0,0,0.6)');
+      g.fillStyle = gr;
+      g.fillRect(0, 0, 256, 256);
+    }
+    ctx.globalAlpha = Math.min(1, vg);
+    ctx.drawImage(vigCache, 0, 0, W, H);
+    ctx.globalAlpha = 1;
+  }
+  if (me.alive && t < me.stunUntil) {
+    ctx.fillStyle = `rgba(80,180,255,${0.08 + 0.05 * Math.sin(t * 20)})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // damage direction indicators
+  const psx = W / 2 + (me.x - cx) * scale,
+    psy = H / 2 + (me.y - cy) * scale;
+  for (const d of G.dmgDirs) {
+    const age = t - d.t;
+    if (age > 1.2) continue;
+    ctx.save();
+    ctx.translate(psx, psy);
+    ctx.rotate(d.a);
+    ctx.fillStyle = `rgba(255,50,40,${0.75 * (1 - age / 1.2)})`;
+    ctx.beginPath();
+    ctx.moveTo(105, -20);
+    ctx.lineTo(132, 0);
+    ctx.lineTo(105, 20);
+    ctx.lineTo(113, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  // teammate markers at the screen edge
+  if (G.mode === 'tdm') {
+    for (const o of G.others.values()) {
+      if (!o.alive || !o.mate) continue;
+      const sx = W / 2 + (o.x - cx) * scale,
+        sy = H / 2 + (o.y - cy) * scale;
+      if (sx > 0 && sx < W && sy > 0 && sy < H) continue;
+      const a = Math.atan2(sy - H / 2, sx - W / 2);
+      const ex = Math.max(24, Math.min(W - 24, W / 2 + Math.cos(a) * W)),
+        ey = Math.max(24, Math.min(H - 24, H / 2 + Math.sin(a) * H));
+      ctx.save();
+      ctx.translate(ex, ey);
+      ctx.rotate(a);
+      ctx.fillStyle = o.color;
+      ctx.beginPath();
+      ctx.moveTo(10, 0);
+      ctx.lineTo(-6, -7);
+      ctx.lineTo(-6, 7);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  ctx.textBaseline = 'alphabetic';
+  if (me.alive && !G.paused) {
+    const W0 = curW();
+    const spread = (W0 ? 6 + W0.spread * 60 : 8) + me.recoil * 1.4;
+    ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    for (const [dx, dy] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      ctx.moveTo(chx + dx * spread, chy + dy * spread);
+      ctx.lineTo(chx + dx * (spread + 7), chy + dy * (spread + 7));
+    }
+    ctx.stroke();
+    ctx.strokeStyle = G.hitMark > 0 ? (G.hitHead ? '#ffd23f' : '#ff4d4d') : 'rgba(255,255,255,0.95)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    if (G.hitMark > 0) {
+      ctx.beginPath();
+      for (const [dx, dy] of [
+        [1, 1],
+        [-1, 1],
+        [1, -1],
+        [-1, -1],
+      ]) {
+        ctx.moveTo(chx + dx * 4, chy + dy * 4);
+        ctx.lineTo(chx + dx * 10, chy + dy * 10);
+      }
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(chx - 1, chy - 1, 2, 2);
+    if (me.jetting || me.fuel < 45 || t < me.stunUntil) {
+      const fk = Math.max(0, Math.min(1, me.fuel / FUEL_MAX));
+      const a0 = -0.45,
+        span = 0.9;
+      ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(chx, chy, 24, a0, a0 + span);
+      ctx.stroke();
+      ctx.strokeStyle = t < me.stunUntil ? '#5fd0ff' : me.fuel < 20 ? '#e67e22' : '#4fb3ff';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(chx, chy, 24, a0 + span * (1 - fk), a0 + span);
+      ctx.stroke();
+    }
+    if (me.reloadEnd) {
+      const k = 1 - (me.reloadEnd - t) / WEAPONS[me.slots[me.cur].id].reload;
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(chx, chy, 20, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * k);
+      ctx.stroke();
+    }
+  }
+
+  // everything below is pinned to screen edges: keep it clear of notches and rounded corners
+  ctx.translate(safe.l, safe.t);
+  W -= safe.l + safe.r;
+  H -= safe.t + safe.b;
+  const dev = input.device,
+    pad = dev === 'pad',
+    compact = dev === 'touch';
+  // prompt for an action on the current device, from the player's own bindings
+  const fam = padFamily(input.padName);
+  const key = (action, touchLbl) =>
+    compact && touchLbl ? touchLbl : bindLabel(action, pad ? 'pad' : 'kbm', fam) || '—';
+  const mmBottom = drawMinimap(cx, cy, scale, compact);
+  const s = me.slots[me.cur],
+    o = me.slots[1 - me.cur];
+  if (compact) drawCompactStatus(me, s, o, t, mmBottom + 8);
+  else {
+    // bottom-left: hp + fuel
+    const bx = 20,
+      by = H - 72;
+    const lowPulse = me.alive && me.hp <= 25 && (t * 4) % 1 < 0.5;
+    panel(bx - 12, by - 20, 274, 78, lowPulse ? 'rgba(231,76,60,0.75)' : 'rgba(159,176,195,0.22)');
+    label('HEALTH', bx, by - 5);
+    bar(
+      bx,
+      by,
+      250,
+      15,
+      Math.max(0, me.hp) / MAX_HP,
+      me.hp > 50 ? '#5ee06a' : me.hp > 25 ? '#f1c40f' : '#e74c3c',
+      Math.ceil(Math.max(0, me.hp)),
+      Math.max(0, me.hpTrail) / MAX_HP,
+    );
+    const stunned = t < me.stunUntil;
+    label(stunned ? 'JET FUEL · JAMMED' : 'JET FUEL', bx, by + 31);
+    ctx.textAlign = 'right';
+    ctx.font = 'bold 10px system-ui';
+    ctx.fillStyle = '#9fb0c3';
+    ctx.fillText(`${Math.round(me.fuel)}%`, bx + 250, by + 31);
+    bar(bx, by + 35, 250, 10, me.fuel / FUEL_MAX, stunned ? '#5fd0ff' : me.fuel < 20 ? '#e67e22' : '#4fb3ff');
+
+    // bottom-right: weapons + grenades
+    if (s) {
+      const Wd = WEAPONS[s.id];
+      const rx = W - 304;
+      panel(rx - 12, H - 124, 304, 114);
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 15px system-ui';
+      ctx.fillStyle = '#ffd166';
+      ctx.fillText(Wd.name.toUpperCase(), rx, H - 100);
+      ctx.font = 'bold 34px system-ui';
+      ctx.fillStyle = s.mag === 0 ? '#e74c3c' : s.mag <= Wd.mag * 0.25 ? '#ffb03a' : '#fff';
+      ctx.fillText(String(s.mag), rx, H - 62);
+      const mw = ctx.measureText(String(s.mag)).width;
+      ctx.font = '18px system-ui';
+      ctx.fillStyle = '#9fb0c3';
+      ctx.fillText(' / ' + (s.reserve < 0 ? '∞' : s.reserve), rx + mw, H - 62);
+      if (s.mag === 0 && !me.reloadEnd && me.alive && (t * 3) % 1 < 0.6) {
+        ctx.font = 'bold 12px system-ui';
+        ctx.fillStyle = '#ff6b5b';
+        ctx.fillText(s.reserve === 0 ? 'NO AMMO' : `RELOAD [${key('reload', '⟳')}]`, rx + 104, H - 64);
+      } else {
+        ctx.save();
+        ctx.translate(rx + 228, H - 72);
+        ctx.scale(0.85, 0.85);
+        ctx.translate(-((Wd.len || 20) * 0.55 + 6), 0);
+        R.drawGun(ctx, s.id, t);
+        ctx.restore();
+      }
+      ctx.textAlign = 'right';
+      ctx.font = '11px system-ui';
+      ctx.fillStyle = '#9fb0c3';
+      if (o) ctx.fillText(`${key('swap')}: ${WEAPONS[o.id].name}`, W - 20, H - 100);
+      let gx = rx;
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 11px system-ui';
+      for (const ty of NADE_TYPES) {
+        const Gd = GRENADES[ty],
+          sel = ty === me.nadeSel,
+          n = me.nades[ty] || 0;
+        ctx.fillStyle = sel ? 'rgba(255,176,58,0.22)' : 'rgba(0,0,0,0.3)';
+        ctx.beginPath();
+        ctx.roundRect(gx - 2, H - 40, 86, 24, 6);
+        ctx.fill();
+        if (sel) {
+          ctx.strokeStyle = '#ffb03a';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+        ctx.globalAlpha = n ? 1 : 0.35;
+        ctx.fillStyle = Gd.color;
+        ctx.beginPath();
+        ctx.arc(gx + 10, H - 28, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = Gd.light;
+        ctx.fillRect(gx + 9, H - 37, 3, 3);
+        ctx.fillStyle = '#fff';
+        ctx.fillText(`${Gd.name} ×${n}`, gx + 20, H - 24);
+        ctx.globalAlpha = 1;
+        gx += 92;
+      }
+      ctx.textAlign = 'right';
+      ctx.font = '10.5px system-ui';
+      ctx.fillStyle = '#9fb0c3';
+      ctx.fillText(`${key('grenade')} throw · ${key('nade')} switch`, W - 20, H - 46);
+    }
+  }
+
+  // top-center: timer + scores
+  // after a match the clock counts down to the next one (it used to freeze on the last match time)
+  const tShow = G.state === 'ended' ? Math.max(0, Math.ceil(G.endAt - G.t)) : G.timeLeft;
+  const mm = Math.floor(tShow / 60),
+    ss = String(Math.floor(tShow % 60)).padStart(2, '0');
+  const sorted = [...G.roster.values()].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+  ctx.textAlign = 'center';
+  if (compact) drawCompactTimer(W, mm, ss, sorted);
+  else if (G.mode === 'tdm') {
+    panel(W / 2 - 175, 10, 350, 58);
+    const myTeam = teamOf(G.id);
+    for (let tm = 0; tm < 2; tm++) {
+      const x = W / 2 + (tm === 0 ? -112 : 112);
+      ctx.font = '900 26px system-ui';
+      ctx.fillStyle = TEAM_COL[tm];
+      ctx.fillText(String(G.ts[tm]), x, 45);
+      ctx.font = 'bold 10px system-ui';
+      ctx.fillText(TEAM_NAMES[tm] + (tm === myTeam ? ' (YOU)' : ''), x, 60);
+      const k = Math.min(1, G.ts[tm] / G.killLimit);
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.beginPath();
+      ctx.roundRect(x - 50, 16, 100, 5, 2.5);
+      ctx.fill();
+      ctx.fillStyle = TEAM_COL[tm];
+      ctx.beginPath();
+      ctx.roundRect(tm === 0 ? x + 50 - 100 * k : x - 50, 16, 100 * k, 5, 2.5);
+      ctx.fill();
+    }
+    ctx.font = 'bold 22px system-ui';
+    ctx.fillStyle = timerColor();
+    ctx.fillText(`${mm}:${ss}`, W / 2, 41);
+    ctx.font = '11px system-ui';
+    ctx.fillStyle = '#9fb0c3';
+    ctx.fillText(`to ${G.killLimit}`, W / 2, 58);
+  } else {
+    const myR = G.roster.get(G.id);
+    panel(W / 2 - 142, 10, 284, 54);
+    ctx.font = 'bold 22px system-ui';
+    ctx.fillStyle = timerColor();
+    ctx.fillText(`${mm}:${ss}`, W / 2, 37);
+    const rank = sorted.findIndex((p) => p.id === G.id) + 1;
+    const rankCol = rank === 1 ? '#ffd23f' : rank === 2 ? '#d6dde6' : rank === 3 ? '#e08b4f' : '#9fb0c3';
+    ctx.font = 'bold 12px system-ui';
+    ctx.fillStyle = rankCol;
+    ctx.fillText(
+      `#${rank}/${sorted.length} · ${myR?.kills ?? 0} kills · Leader ${sorted[0]?.kills ?? 0}/${G.killLimit}`,
+      W / 2,
+      55,
+    );
+  }
+
+  ctx.textAlign = 'left';
+  ctx.font = '11px system-ui';
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.fillText(`Room ${G.room} · ${G.ping}ms · ${pad ? '🎮' : compact ? '📱' : '⌨️'}`, 12, H - 6);
+  if (settings.fps) {
+    const P = G.perf;
+    panel(W - 210, 74, 200, 74);
+    ctx.font = '12px ui-monospace, monospace';
+    ctx.fillStyle = P.fps >= 55 ? '#7ee08a' : P.fps >= 40 ? '#ffd166' : '#ff6b5b';
+    ctx.fillText(`FPS ${P.fps}  frame ${P.ms.toFixed(1)}ms`, W - 200, 92);
+    ctx.fillStyle = '#c9d5e2';
+    ctx.fillText(`render ${Math.round(quality.res * 100)}% · ping ${G.ping}ms`, W - 200, 108);
+    ctx.fillText(`parts ${G.parts.length} · proj ${G.projs.length}`, W - 200, 124);
+    ctx.fillText(`chunks ${G.world.chunks.size} · players ${G.roster.size}`, W - 200, 140);
+  }
+
+  // killfeed
+  ctx.textAlign = 'right';
+  ctx.font = 'bold 13px system-ui';
+  let ky = settings.fps ? 172 : compact ? 76 : 30;
+  // touch: short entries, to the left of the button column
+  const feedRight = compact ? W - touch.buttonColumnWidth - 8 : W;
+  if (compact) ctx.font = 'bold 12px system-ui';
+  const feed = G.feed.filter((f) => t - f.t <= 6);
+  for (const f of compact ? feed.slice(-2) : feed) {
+    const wn = CAUSE_NAMES[f.w] || WEAPONS[f.w]?.name || f.w;
+    const parts = compact
+      ? f.k && f.k !== f.v
+        ? [
+            [nameOf(f.k), colorOf(f.k)],
+            [f.h ? ' ✦› ' : ' › ', '#cfd6df'],
+            [nameOf(f.v), colorOf(f.v)],
+          ]
+        : [
+            [nameOf(f.v), colorOf(f.v)],
+            [' ✖', '#cfd6df'],
+          ]
+      : f.k && f.k !== f.v
+        ? [
+            [nameOf(f.k), colorOf(f.k)],
+            [`  [${wn}${f.h ? ' ✦' : ''}]  `, '#cfd6df'],
+            [nameOf(f.v), colorOf(f.v)],
+          ]
+        : [
+            [nameOf(f.v), colorOf(f.v)],
+            [`  [${wn}]`, '#cfd6df'],
+          ];
+    const total = parts.reduce((a, p) => a + ctx.measureText(p[0]).width, 0);
+    const rx = feedRight - 26 - total,
+      ry = ky - 15,
+      rw = total + 14,
+      rh = 22;
+    ctx.fillStyle = f.k === G.id || f.v === G.id ? 'rgba(255,176,58,0.22)' : 'rgba(10,14,22,0.62)';
+    ctx.beginPath();
+    ctx.roundRect(rx, ry, rw, rh, 6);
+    ctx.fill();
+    ctx.fillStyle = f.k ? colorOf(f.k) : '#ff6b5b';
+    ctx.beginPath();
+    ctx.roundRect(rx, ry, 3, rh, 2);
+    ctx.fill();
+    let x = feedRight - 18;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      ctx.fillStyle = parts[i][1];
+      ctx.fillText(parts[i][0], x, ky);
+      x -= ctx.measureText(parts[i][0]).width;
+    }
+    ky += 26;
+  }
+
+  // chat
+  ctx.textAlign = 'left';
+  ctx.font = '13px system-ui';
+  let cyy = compact ? H * 0.52 : H - 110,
+    shown = 0;
+  for (let i = G.chat.length - 1; i >= 0; i--) {
+    if (compact && shown >= 3) break;
+    const c = G.chat[i];
+    if (t - c.t > 10 && !G.chatOpen) continue;
+    const who = c.id ? c.name + ': ' : '';
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.fillRect(16, cyy - 14, ctx.measureText(who + c.m).width + 10, 19);
+    ctx.fillStyle = c.color;
+    ctx.fillText(who, 21, cyy);
+    ctx.fillStyle = '#eee';
+    ctx.fillText(c.m, 21 + ctx.measureText(who).width, cyy);
+    cyy -= 21;
+    shown++;
+  }
+
+  // banners
+  ctx.textAlign = 'center';
+  let bny = H * (compact ? 0.42 : 0.28); // touch: below the kill feed
+  for (const b of G.banners) {
+    const age = t - b.t;
+    if (age > b.dur) continue;
+    ctx.globalAlpha = Math.min(1, (b.dur - age) * 3) * Math.min(1, age * 8);
+    const fs = Math.round(
+      (b.size === 'big' ? 40 : b.size === 'small' ? 16 : 24) * Math.max(0.62, Math.min(1, W / 760)),
+    );
+    ctx.font = `900 italic ${fs}px system-ui`;
+    ctx.fillStyle = '#000';
+    ctx.fillText(b.text, W / 2 + 2, bny + 2);
+    ctx.fillStyle = b.color;
+    ctx.fillText(b.text, W / 2, bny);
+    bny += fs + 10;
+  }
+  ctx.globalAlpha = 1;
+
+  // pickup prompt
+  if (me.alive) {
+    const near = nearPickup();
+    if (near && me.slots[0]) {
+      const nw = WEAPONS[near.weapon];
+      const diff = near.weapon !== me.slots[0].id;
+      const needAmmo =
+        !diff && (me.slots[0].mag < nw.mag || (nw.reserve !== Infinity && me.slots[0].reserve < nw.reserve));
+      if (diff || needAmmo) {
+        ctx.font = 'bold 15px system-ui';
+        const txt = `[${key('pickup', '✋')}] ${diff ? 'Swap for' : 'Refill'} ${nw.name}`;
+        const tw = ctx.measureText(txt).width;
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.fillRect(W / 2 - tw / 2 - 10, H - 160, tw + 20, 28);
+        ctx.fillStyle = '#ffd166';
+        ctx.fillText(txt, W / 2, H - 141);
+      }
+    }
+  }
+
+  if (!me.alive && G.state === 'playing' && G.id) {
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.fillRect(-safe.l, -safe.t, innerWidth, innerHeight);
+    ctx.font = `900 italic ${Math.round(42 * Math.max(0.6, Math.min(1, W / 760)))}px system-ui`;
+    ctx.fillStyle = '#ff6b5b';
+    ctx.fillText(
+      me.killer && me.killer !== G.id
+        ? `KILLED BY ${nameOf(me.killer).toUpperCase()}`
+        : me.deathAt
+          ? 'YOU DIED'
+          : 'GET READY',
+      W / 2,
+      H / 2 - 10,
+    );
+    const left = Math.max(0, 3 - (t - me.deathAt));
+    ctx.font = '18px system-ui';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(me.deathAt ? `Respawning in ${left.toFixed(1)}s` : 'Spawning…', W / 2, H / 2 + 24);
+  }
+
+  if (input.needsLockClick && !G.paused) {
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 15px system-ui';
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(W / 2 - 150, H * 0.64 - 20, 300, 30);
+    ctx.fillStyle = '#ffd28a';
+    ctx.fillText('Click to take control of the mouse', W / 2, H * 0.64);
+  }
+  if (inp.score || G.state === 'ended') drawScoreboard();
+}
+
+function drawMinimap(cx, cy, scale, compact) {
+  const map = G.map,
+    s = Math.min(1.7, (compact ? 112 : 170) / map.w),
+    w = map.w * s,
+    h = map.h * s,
+    x = 14,
+    y = 14;
+  panel(x - 6, y - 6, w + 12, h + 12);
+  ctx.imageSmoothingEnabled = false;
+  ctx.globalAlpha = 0.88;
+  ctx.drawImage(G.minimap, x, y, w, h);
+  ctx.globalAlpha = 1;
+  ctx.imageSmoothingEnabled = true;
+  const k = s / TILE;
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+  ctx.lineWidth = 1;
+  const vw = G.viewW,
+    vh = innerHeight / scale;
+  ctx.strokeRect(x + (cx - vw / 2) * k, y + (cy - vh / 2) * k, vw * k, vh * k);
+  for (const pk of G.pickups.values())
+    if (pk.active) {
+      ctx.fillStyle = pk.type === 'hp' ? '#5ee06a' : '#ffd166';
+      ctx.fillRect(x + pk.x * k - 1, y + pk.y * k - 1, 2, 2);
+    }
+  for (const o of G.others.values())
+    if (o.alive) {
+      ctx.fillStyle = o.color || '#f55';
+      ctx.beginPath();
+      ctx.arc(x + o.x * k, y + o.y * k, o.mate ? 3 : 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  if (G.me.alive) {
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(x + G.me.x * k, y + G.me.y * k, 3.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  mmRight = x + w;
+  return y + h + 6;
+}
+let mmRight = 0;
+
+// nearest weapon on the ground within reach (for the pickup prompt / touch button)
+function nearPickup() {
+  const me = G.me,
+    s0 = me.slots[0];
+  let near = null,
+    bd = 52;
+  for (const pk of G.pickups.values()) {
+    if (!pk.active || pk.type !== 'wpn') continue;
+    const d = Math.hypot(pk.x - me.x, pk.y - me.y);
+    if (d < bd) {
+      bd = d;
+      near = pk;
+    }
+  }
+  if (!near || !s0) return null;
+  const nw = WEAPONS[near.weapon];
+  const useful = near.weapon !== s0.id || s0.mag < nw.mag || (nw.reserve !== Infinity && s0.reserve < nw.reserve);
+  return useful ? near : null;
+}
+
+// Touch HUD timer: slim, and shrunk further if it would touch the minimap or the top-right buttons.
+const timerColor = () => (G.state === 'ended' ? '#ffd166' : G.timeLeft < 30 ? '#ff6b5b' : '#fff');
+
+function drawCompactTimer(W, mm, ss, sorted) {
+  const tdm = G.mode === 'tdm',
+    half = tdm ? 104 : 78;
+  const room = Math.min(W / 2 - mmRight - 8, W / 2 - touch.topRowWidth - 8);
+  const k = Math.max(0.6, Math.min(1, room / half));
+  ctx.save();
+  ctx.translate(W / 2, 8);
+  ctx.scale(k, k);
+  panel(-half, 0, half * 2, 46);
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 19px system-ui';
+  ctx.fillStyle = timerColor();
+  ctx.fillText(`${mm}:${ss}`, 0, 24);
+  if (tdm) {
+    const myTeam = teamOf(G.id);
+    for (let tm = 0; tm < 2; tm++) {
+      const x = tm === 0 ? -66 : 66;
+      ctx.font = '900 21px system-ui';
+      ctx.fillStyle = TEAM_COL[tm];
+      ctx.fillText(String(G.ts[tm]), x, 25);
+      ctx.font = 'bold 9px system-ui';
+      ctx.fillText(tm === myTeam ? 'YOU' : TEAM_NAMES[tm], x, 39);
+    }
+    ctx.font = '10px system-ui';
+    ctx.fillStyle = '#9fb0c3';
+    ctx.fillText(`to ${G.killLimit}`, 0, 39);
+  } else {
+    const myR = G.roster.get(G.id),
+      rank = sorted.findIndex((p) => p.id === G.id) + 1;
+    ctx.font = 'bold 10.5px system-ui';
+    ctx.fillStyle = rank === 1 ? '#ffd23f' : '#9fb0c3';
+    ctx.fillText(
+      `#${rank}/${sorted.length} · ${myR?.kills ?? 0} kills · lead ${sorted[0]?.kills ?? 0}/${G.killLimit}`,
+      0,
+      39,
+    );
+  }
+  ctx.restore();
+}
+
+// Touch HUD: one small panel under the minimap, so thumbs never cover health or ammo.
+function drawCompactStatus(me, s, o, t, y) {
+  const x = 14,
+    w = 176;
+  const lowPulse = me.alive && me.hp <= 25 && (t * 4) % 1 < 0.5;
+  panel(x - 6, y, w + 12, 74, lowPulse ? 'rgba(231,76,60,0.75)' : 'rgba(159,176,195,0.22)');
+  bar(
+    x,
+    y + 8,
+    w,
+    12,
+    Math.max(0, me.hp) / MAX_HP,
+    me.hp > 50 ? '#5ee06a' : me.hp > 25 ? '#f1c40f' : '#e74c3c',
+    Math.ceil(Math.max(0, me.hp)),
+    Math.max(0, me.hpTrail) / MAX_HP,
+  );
+  const stunned = t < me.stunUntil;
+  bar(x, y + 24, w, 6, me.fuel / FUEL_MAX, stunned ? '#5fd0ff' : me.fuel < 20 ? '#e67e22' : '#4fb3ff');
+  if (!s) return;
+  const Wd = WEAPONS[s.id];
+  ctx.textAlign = 'left';
+  ctx.font = 'bold 11px system-ui';
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText(Wd.name.toUpperCase(), x, y + 46);
+  ctx.textAlign = 'right';
+  ctx.font = 'bold 16px system-ui';
+  ctx.fillStyle = s.mag === 0 ? '#e74c3c' : s.mag <= Wd.mag * 0.25 ? '#ffb03a' : '#fff';
+  ctx.fillText(`${s.mag}`, x + w - 34, y + 47);
+  ctx.font = '11px system-ui';
+  ctx.fillStyle = '#9fb0c3';
+  ctx.fillText(`/ ${s.reserve < 0 ? '∞' : s.reserve}`, x + w, y + 47);
+  ctx.textAlign = 'left';
+  ctx.font = '10.5px system-ui';
+  const Gd = GRENADES[me.nadeSel];
+  let line = `${Gd.name} ×${me.nades[me.nadeSel] || 0}`;
+  if (o) line += ` · ⇄ ${WEAPONS[o.id].name}`;
+  if (s.mag === 0 && !me.reloadEnd && me.alive && (t * 3) % 1 < 0.6) {
+    ctx.fillStyle = '#ff6b5b';
+    line = s.reserve === 0 ? 'NO AMMO · swap ⇄' : 'TAP ⟳ TO RELOAD';
+  } else ctx.fillStyle = '#c9d5e2';
+  ctx.fillText(line, x, y + 64);
+}
+
+function drawScoreboard() {
+  const W = innerWidth - safe.l - safe.r,
+    H = innerHeight - safe.t - safe.b; // drawn inside the HUD's safe-area offset
+  const list =
+    G.state === 'ended' && G.standings
+      ? G.standings
+      : [...G.roster.values()].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+  const tdm = G.mode === 'tdm';
+  const groups = tdm ? [0, 1].map((tm) => list.filter((p) => p.team === tm)) : [list];
+  const rowH = 28;
+  const rows = groups.reduce((a, g) => a + g.length, 0) + (tdm ? 2 : 0);
+  const pw = Math.min(620, W - 40),
+    ph = 114 + rows * rowH;
+  const voteH = G.state === 'ended' && G.vote ? $('voteBar').offsetHeight + 28 : 0;
+  const availH = H - voteH;
+  const x = W / 2 - pw / 2;
+  let y = Math.max(16, (availH - ph) / 2);
+  const fit = Math.min(1, (availH - 16) / ph);
+  ctx.save();
+  if (fit < 1) {
+    ctx.translate(W / 2, 8);
+    ctx.scale(fit, fit);
+    ctx.translate(-W / 2, -8);
+    y = 8;
+  }
+  ctx.fillStyle = 'rgba(12,17,26,0.92)';
+  ctx.beginPath();
+  ctx.roundRect(x, y, pw, ph, 12);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(159,176,195,0.24)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.font = '900 italic 26px system-ui';
+  ctx.fillStyle = '#ffb03a';
+  if (G.state === 'ended') {
+    let title = 'MATCH OVER';
+    if (tdm) title = G.winTeam >= 0 ? `${TEAM_NAMES[G.winTeam]} TEAM WINS!` : 'DRAW!';
+    else if (list[0]) title = `${list[0].name.toUpperCase()} WINS!`;
+    if (tdm && G.winTeam >= 0) ctx.fillStyle = TEAM_COL[G.winTeam];
+    ctx.fillText(title, W / 2, y + 38);
+    ctx.font = '13px system-ui';
+    ctx.fillStyle = '#9fb0c3';
+    ctx.fillText(`Next match in ${Math.max(0, Math.ceil(G.endAt - G.t))}s`, W / 2, y + 60);
+  } else {
+    ctx.fillText(`ROOM ${G.room}`, W / 2, y + 38);
+    ctx.font = '13px system-ui';
+    ctx.fillStyle = '#9fb0c3';
+    ctx.fillText(
+      `${tdm ? 'Team Deathmatch' : 'Free-for-all'} · ${G.map.name} · first to ${G.killLimit}`,
+      W / 2,
+      y + 60,
+    );
+  }
+  ctx.font = 'bold 12px system-ui';
+  ctx.fillStyle = '#6f7f93';
+  ctx.textAlign = 'left';
+  ctx.fillText('PLAYER', x + 50, y + 90);
+  ctx.textAlign = 'right';
+  ctx.fillText('KILLS', x + pw - 165, y + 90);
+  ctx.fillText('DEATHS', x + pw - 95, y + 90);
+  ctx.fillText('K/D', x + pw - 26, y + 90);
+  let ry = y + 100;
+  groups.forEach((g, gi) => {
+    let rank = 0;
+    if (tdm) {
+      ctx.textAlign = 'left';
+      ctx.font = '900 13px system-ui';
+      ctx.fillStyle = TEAM_COL[gi];
+      ctx.fillText(`${TEAM_NAMES[gi]} TEAM: ${G.ts[gi]}`, x + 20, ry + 19);
+      ry += rowH;
+    }
+    for (const p of g) {
+      rank++;
+      if (p.id === G.id) {
+        ctx.fillStyle = 'rgba(255,176,58,0.16)';
+        ctx.beginPath();
+        ctx.roundRect(x + 8, ry, pw - 16, rowH - 4, 5);
+        ctx.fill();
+      }
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 14px system-ui';
+      ctx.fillStyle = '#6f7f93';
+      ctx.fillText(String(rank), x + 20, ry + 18);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(x + 40, ry + 7, 10, 10);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(p.name, x + 58, ry + 18);
+      ctx.textAlign = 'right';
+      ctx.fillText(String(p.kills), x + pw - 165, ry + 18);
+      ctx.fillStyle = '#9fb0c3';
+      ctx.fillText(String(p.deaths), x + pw - 95, ry + 18);
+      const kd = (p.kills / Math.max(1, p.deaths)).toFixed(2);
+      ctx.fillStyle = p.kills >= p.deaths ? '#7ee08a' : '#9fb0c3';
+      ctx.fillText(kd, x + pw - 26, ry + 18);
+      ry += rowH;
+    }
+  });
+  ctx.restore();
+}
+
+function panel(x, y, w, h, borderCol = 'rgba(159,176,195,0.22)') {
+  ctx.fillStyle = 'rgba(10,15,24,0.7)';
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 10);
+  ctx.fill();
+  ctx.strokeStyle = borderCol;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fillRect(x + 10, y + 1, Math.max(0, w - 20), 1);
+}
+function label(text, x, y) {
+  ctx.textAlign = 'left';
+  ctx.font = 'bold 10px system-ui';
+  ctx.fillStyle = '#9fb0c3';
+  ctx.fillText(text, x, y);
+}
+function bar(x, y, w, h, k, color, text, trailK) {
+  const clampK = Math.max(0, Math.min(1, k));
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 4);
+  ctx.fill();
+  if (trailK !== undefined) {
+    const tk = Math.max(clampK, Math.min(1, trailK));
+    if (tk > clampK) {
+      ctx.fillStyle = 'rgba(255,95,85,0.55)';
+      ctx.beginPath();
+      ctx.roundRect(x, y, w * tk, h, 4);
+      ctx.fill();
+    }
+  }
+  if (clampK > 0) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.roundRect(x, y, Math.max(4, w * clampK), h, 4);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fillRect(x + 2, y + 1, Math.max(0, w * clampK - 4), Math.max(1, Math.floor(h * 0.35)));
+  }
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 4);
+  ctx.stroke();
+  if (text !== undefined) {
+    ctx.font = 'bold 11px system-ui';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(0,0,0,0.85)';
+    ctx.fillText(String(text), x + w - 4, y + h - 2);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(String(text), x + w - 5, y + h - 3);
+  }
+}
+
+// --- menu background: slow fly-over of a random map
+let idle = null;
+function drawIdle(t) {
+  if (!idle) {
+    const m = getMap(MAP_LIST[Math.floor(Math.random() * MAP_LIST.length)].id);
+    idle = { map: m, world: new R.WorldRenderer(m) };
+  }
+  const { map, world } = idle;
+  const scale = CW / 1800;
+  world.setScale(scale);
+  const cx = 900 + (Math.sin(t * 0.05) * 0.5 + 0.5) * Math.max(0, map.pw - 1800);
+  const cy = Math.max(CH / scale / 2, map.ph - CH / scale / 2 - 200);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  world.drawBackground(ctx, { x: cx, y: cy }, CW, CH, t);
+  ctx.setTransform(scale, 0, 0, scale, Math.round(CW / 2 - cx * scale), Math.round(CH / 2 - cy * scale));
+  const hw = 950,
+    hh = CH / scale / 2 + 40;
+  world.drawWorld(ctx, cx - hw, cy - hh, cx + hw, cy + hh, t);
+  world.drawLights(ctx, cx - hw, cy - hh, cx + hw, cy + hh, t);
+}
+function drawConnecting() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#0d1117';
+  ctx.fillRect(0, 0, CW, CH);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#fff';
+  ctx.font = '20px system-ui';
+  ctx.textAlign = 'center';
+  ctx.fillText(G.rejoin ? 'Connection lost. Reconnecting…' : 'Connecting…', innerWidth / 2, innerHeight / 2);
+  ctx.font = '13px system-ui';
+  ctx.fillStyle = '#9fb0c3';
+  const how =
+    input.device === 'touch'
+      ? 'Tap here to cancel'
+      : input.device === 'pad'
+        ? 'Press Start to cancel'
+        : 'Esc to cancel';
+  ctx.fillText(how, innerWidth / 2, innerHeight / 2 + 30);
+}
+canvas.addEventListener('pointerup', () => {
+  if (G && !G.map && performance.now() - G.connectAt > 1500) leaveGame();
+}); // the "Tap here to cancel" above
+
+// --- chat
+function openChat(fromTap = false) {
+  G.chatOpen = true;
+  input.typing = true;
+  input.keys.clear();
+  $('chatbox').classList.remove('hidden');
+  const el = $('chatInput');
+  el.value = '';
+  el.placeholder = input.device === 'touch' ? 'Say something…' : 'Say something… (Enter to send, Esc to cancel)';
+  if (fromTap) el.focus();
+  else setTimeout(() => el.focus(), 0); // key press: wait so the Enter isn't typed
+}
+const canChat = () => G && !G.paused && !G.chatOpen && G.t > 0.5;
+touch.onChat = () => {
+  if (canChat()) openChat(true);
+};
+function closeChat() {
+  if (!G) return;
+  G.chatOpen = false;
+  input.typing = false;
+  $('chatbox').classList.add('hidden');
+  $('chatInput').blur();
+  canvas.focus();
+}
+// a form, so phone keyboards' Send / Go key submits too
+$('chatForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const m = $('chatInput').value.trim();
+  if (m) send({ t: 'chat', m });
+  closeChat();
+});
+$('chatInput').addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Escape') closeChat();
+});
+$('chatClose').addEventListener('click', () => closeChat());
+// tapping the game while typing closes chat (Android's back key hides the keyboard but keeps the box focused)
+canvas.addEventListener('pointerdown', () => {
+  if (G?.chatOpen) closeChat();
+});
+// keyboard dismissed / tapped elsewhere: cancel
+$('chatInput').addEventListener('blur', () => {
+  if (G?.chatOpen)
+    setTimeout(() => {
+      if (G?.chatOpen && document.activeElement !== $('chatInput')) closeChat();
+    }, 150);
+});
+
+// closing the tab or navigating away is a real goodbye (an app switch is not: that only hides the page)
+addEventListener('pagehide', () => {
+  try {
+    if (G?.ws?.readyState === 1) G.ws.send('{"t":"leave"}');
+  } catch {
+    /* socket already closed */
+  }
+});
+
+// Android Back gesture / browser Back during a match: pause (and re-arm) instead of leaving the page
+addEventListener('popstate', () => {
+  if (!G || !G.joined) return;
+  history.pushState({ jetstrike: 1 }, '', location.href);
+  if (!G.paused) setPaused(true);
+});
+
+requestAnimationFrame(frame);
+// keep simulating when the browser throttles animation frames during an active match
+setInterval(() => {
+  if (G && performance.now() - lastFrameMs > 120) frame();
+}, 100);
+
+// debug handle for the browser console
+window.jetstrike = () => G;

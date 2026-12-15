@@ -2,11 +2,12 @@
 
 Free browser games, plus the arcade portal that lists them. Everything runs on [Cloudflare Workers](https://developers.cloudflare.com/workers/) (free plan) and plays on desktop and phones.
 
-| Project                  | What it is                                                                                  | Live                                 |
-| ------------------------ | ------------------------------------------------------------------------------------------- | ------------------------------------ |
-| [`arcade/`](arcade/)     | The portal: one page listing every game, with live player counts. Installable as a web app. | https://arcade.gamepit.workers.dev   |
-| [`haulway/`](haulway/)   | Truck driving sim: haul freight between towns, back into loading bays, upgrade your truck.  | https://haulway.gamepit.workers.dev  |
-| [`ricochet/`](ricochet/) | Trick-shot sniper: bank bullets off metal and ride the slow-motion bullet cam.              | https://ricochet.gamepit.workers.dev |
+| Project                    | What it is                                                                                  | Live                                  |
+| -------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------- |
+| [`arcade/`](arcade/)       | The portal: one page listing every game, with live player counts. Installable as a web app. | https://arcade.gamepit.workers.dev    |
+| [`haulway/`](haulway/)     | Truck driving sim: haul freight between towns, back into loading bays, upgrade your truck.  | https://haulway.gamepit.workers.dev   |
+| [`jetstrike/`](jetstrike/) | Online jetpack arena shooter: free-for-all or team deathmatch with friends and bots.        | https://jetstrike.gamepit.workers.dev |
+| [`ricochet/`](ricochet/)   | Trick-shot sniper: bank bullets off metal and ride the slow-motion bullet cam.              | https://ricochet.gamepit.workers.dev  |
 
 Each project is its own Worker and has its own README with controls, file layout and how to extend it.
 
@@ -22,9 +23,10 @@ npm install            # installs every project (npm workspaces)
 npm run dev:arcade     # http://localhost:8790
 npm run dev:ricochet   # http://localhost:8791
 npm run dev:haulway    # http://localhost:8792
+npm run dev:jetstrike  # http://localhost:8793 (or `npm start -w jetstrike` for the plain Node server on :3000)
 ```
 
-The games are written as plain ES modules in `src/` and bundled with [esbuild](https://esbuild.github.io/) into `public/game.js`; Wrangler rebuilds it automatically on every change while `dev` is running. [Three.js](https://threejs.org/) does the 3D. No framework, no other runtime dependencies.
+The games are written as plain ES modules in `src/` and bundled with [esbuild](https://esbuild.github.io/) into `public/game.js`; Wrangler rebuilds it automatically on every change while `dev` is running. [Three.js](https://threejs.org/) does the 3D. No framework, no other runtime dependencies. JetStrike is different: a multiplayer 2D game whose browser code is served as-is (no bundle) and whose rooms run as Durable Objects.
 
 ## Scripts
 
@@ -46,6 +48,7 @@ Run these from the repository root.
 arcade/      portal Worker: public/ (the site), worker/ (the /api/live endpoint), games.json (the game list)
 haulway/     game: src/ (code), public/ (HTML, CSS, built bundle), scripts/build.mjs
 ricochet/    game: same layout as haulway
+jetstrike/   multiplayer game: server/ (game rules, bots), shared/ (used by server and browser), public/ (client), worker/ (Durable Objects)
 .github/     CI, deploy workflow, Dependabot
 ```
 
@@ -64,7 +67,7 @@ To set this up on your own fork, the repository needs:
 | `CLOUDFLARE_API_TOKEN`  | Actions secret   | A Cloudflare API token made from the **Edit Cloudflare Workers** template |
 | `CLOUDFLARE_ACCOUNT_ID` | Actions variable | Your account ID (`npx wrangler whoami` shows it)                          |
 
-The Worker URLs use your account's `workers.dev` subdomain. The arcade's [`games.json`](arcade/public/games.json) links to the games by URL and its `wrangler.jsonc` binds to a separate multiplayer game (JetStrike) for live player counts; remove that binding if you deploy the arcade on your own.
+The Worker URLs use your account's `workers.dev` subdomain. The arcade's [`games.json`](arcade/public/games.json) links to the games by URL and its `wrangler.jsonc` binds to the `jetstrike` Worker for live player counts, so deploy JetStrike first (or remove that binding).
 
 ## Adding a game
 

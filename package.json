@@ -7,6 +7,7 @@
   "workspaces": [
     "arcade",
     "haulway",
+    "jetstrike",
     "ricochet"
   ],
   "engines": {
@@ -22,6 +23,7 @@
     "deploy:dry": "npm exec --workspaces -- wrangler deploy --dry-run --outdir .wrangler/dry-run",
     "dev:arcade": "npm run dev -w arcade",
     "dev:haulway": "npm run dev -w haulway",
+    "dev:jetstrike": "npm run dev -w jetstrike",
     "dev:ricochet": "npm run dev -w ricochet"
   },
   "devDependencies": {

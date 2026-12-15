@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="JetStrike" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- fetch every module at once instead of discovering them one level at a time (saves a round trip) -->
+    <link rel="modulepreload" href="/js/main.js" />
+    <link rel="modulepreload" href="/js/store.js" />
+    <link rel="modulepreload" href="/shared/version.js" />
+    <link rel="modulepreload" href="/js/compat.js" />
+    <link rel="modulepreload" href="/js/input.js" />
+    <link rel="modulepreload" href="/js/touch.js" />
+    <link rel="modulepreload" href="/js/install.js" />
+    <link rel="modulepreload" href="/js/controls.js" />
+    <link rel="modulepreload" href="/js/controls-ui.js" />
+    <link rel="modulepreload" href="/js/audio.js" />
+    <link rel="modulepreload" href="/js/render.js" />
+    <link rel="modulepreload" href="/shared/maps.js" />
+    <link rel="modulepreload" href="/shared/weapons.js" />
+    <link rel="modulepreload" href="/shared/weapons-util.js" />
+    <link rel="modulepreload" href="/shared/physics.js" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="theme-color" content="#0d1117" />
+    <title>Jetstrike</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚀</text></svg>"
+    />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+
+    <div id="menu" class="overlay">
+      <div class="panel">
+        <div id="installTip" class="install-tip hidden" role="note">
+          <span class="it-icon" aria-hidden="true">📲</span>
+          <span id="installText"></span>
+          <button id="installBtn" type="button" class="mini hidden">Install</button>
+          <button id="installClose" type="button" class="mini" aria-label="Hide this tip">Got it</button>
+        </div>
+        <div class="titlebar">
+          <div>
+            <h1>JET<span>STRIKE</span></h1>
+            <p class="tag">Jetpack arena shooter · LAN &amp; online · controller ready</p>
+          </div>
+          <button id="fsMenu" class="ghost" title="Fullscreen">⛶ Fullscreen</button>
+        </div>
+
+        <div class="grid">
+          <label>Callsign <input id="name" maxlength="16" autocomplete="off" /></label>
+          <label>Room code <input id="room" maxlength="8" autocomplete="off" placeholder="MAIN" /></label>
+        </div>
+        <div class="row">
+          <span class="lbl">Color <small>(FFA)</small></span>
+          <div id="colors"></div>
+        </div>
+
+        <details id="create" open>
+          <summary>New room settings <small>(apply when you create a room)</small></summary>
+          <div class="grid">
+            <label
+              >Mode
+              <select id="mode">
+                <option value="ffa">Free-for-all</option>
+                <option value="tdm">Team Deathmatch</option>
+              </select>
+            </label>
+            <label
+              >Map
+              <select id="map"></select
+            ></label>
+            <label>Bots <input id="bots" type="number" min="0" max="11" value="5" /></label>
+            <label
+              >Bot skill
+              <select id="difficulty">
+                <option value="easy">Easy</option>
+                <option value="normal" selected>Normal</option>
+                <option value="hard">Hard</option>
+              </select>
+            </label>
+            <label>Minutes <input id="minutes" type="number" min="1" max="20" value="6" /></label>
+            <label>Score limit <input id="killLimit" type="number" min="5" max="200" value="25" /></label>
+          </div>
+          <div id="mapPreview" class="map-preview"></div>
+          <p class="hint" id="mapDesc"></p>
+        </details>
+
+        <button id="play" class="big">PLAY <small>(Enter / Ⓐ)</small></button>
+
+        <div id="rooms"></div>
+        <div id="share"></div>
+        <div id="padStatus">🎮 No controller detected. Plug one in and press any button.</div>
+        <button id="ctlMenu" type="button" class="ghost ctl-open">
+          🎮 Controls &amp; sensitivity <small>keyboard · controller · touch</small>
+        </button>
+
+        <div class="help">
+          <div class="touch-help">
+            <b>Touch (phone / tablet)</b><br />
+            Left thumb: move · push up or diagonally = jetpack that way · in the air, push fully any way to jet<br />
+            Right thumb: aim · push to the edge to fire · quick tap = single shot<br />
+            Buttons: 💣 grenade (⇵ switch type) · ⟳ reload · ⇄ swap · 👊 melee · ✋ pick up · 🔭 scope<br />
+            Top: 🏆 hold for scores · 💬 chat · ⏸ menu. Play in landscape.
+          </div>
+          <div class="kbm-help" id="helpKbm"></div>
+          <div id="helpPad"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="pause" class="overlay hidden">
+      <div class="panel small">
+        <h2>Paused <small>(the match keeps running)</small></h2>
+        <label>Volume <input id="vol" type="range" min="0" max="1" step="0.05" /></label>
+        <label
+          >Graphics quality
+          <select id="optQuality">
+            <option value="auto">Auto (adaptive)</option>
+            <option value="high">High (native)</option>
+            <option value="low">Low (performance)</option>
+            <option value="saver">Power Saver (30 FPS)</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="optShake" /> Screen shake</label>
+        <label class="check"><input type="checkbox" id="optFps" /> Show FPS / network stats</label>
+        <button id="resume" class="big">Resume</button>
+        <button id="ctlPause">🎮 Controls &amp; sensitivity</button>
+        <button id="copyInvite">🔗 Copy invite link</button>
+        <button id="fsPause">⛶ Toggle fullscreen</button>
+        <button id="leave">Leave match</button>
+        <p class="hint" id="pauseRoom"></p>
+      </div>
+    </div>
+
+    <div id="controls" class="overlay hidden">
+      <div class="panel ctl-panel">
+        <div class="ctl-head">
+          <h2>Controls</h2>
+          <button id="ctlClose" type="button" class="big ctl-done">Done</button>
+        </div>
+        <div id="ctlTabs" class="ctl-tabs" role="tablist">
+          <button type="button" role="tab" data-tab="kbm">⌨️ Keyboard &amp; mouse</button>
+          <button type="button" role="tab" data-tab="pad">🎮 Controller</button>
+          <button type="button" role="tab" data-tab="touch">📱 Touch</button>
+        </div>
+        <p id="ctlHint" class="ctl-hint" aria-live="polite"></p>
+        <div id="ctlBody"></div>
+        <button id="ctlReset" type="button" class="ghost ctl-reset">Reset to defaults</button>
+      </div>
+    </div>
+
+    <div id="voteBar" class="vote-bar hidden">
+      <div class="vote-head"><span>VOTE NEXT MAP</span><small id="voteHint">Click or press 1 / 2 / 3</small></div>
+      <div id="voteCards" class="vote-cards"></div>
+    </div>
+
+    <div id="toast" class="hidden"></div>
+    <div id="rotate">
+      <b>📱</b>Turn your phone sideways to play<small style="color: #8a97a8"
+        >Landscape gives you room for both thumbs</small
+      >
+    </div>
+    <div id="chatbox" class="hidden">
+      <form id="chatForm" autocomplete="off">
+        <input
+          id="chatInput"
+          maxlength="120"
+          enterkeyhint="send"
+          autocapitalize="sentences"
+          placeholder="Say something… (Enter to send, Esc to cancel)"
+        /><button type="submit" class="chat-btn">Send</button
+        ><button type="button" id="chatClose" class="chat-btn ghost" aria-label="Close chat">✕</button>
+      </form>
+    </div>
+
+    <script type="module" src="/js/main.js"></script>
+  </body>
+</html>

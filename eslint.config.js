@@ -4,7 +4,7 @@ import globals from 'globals';
 
 export default [
   {
-    ignores: ['**/node_modules/', '**/.wrangler/', '**/public/game.js', 'jetstrike/'],
+    ignores: ['**/node_modules/', '**/.wrangler/', '**/public/game.js', '**/.cf-assets/', '**/worker/build.gen.js'],
   },
   js.configs.recommended,
   {
@@ -24,6 +24,19 @@ export default [
   {
     files: ['*/scripts/**/*.mjs', 'eslint.config.js'],
     languageOptions: { globals: globals.node },
+  },
+  {
+    // JetStrike: Node game server + tools, browser client, and code both sides import
+    files: ['jetstrike/server/**/*.js', 'jetstrike/scripts/**/*.mjs'],
+    languageOptions: { globals: globals.node },
+  },
+  {
+    files: ['jetstrike/worker/**/*.js'],
+    languageOptions: { globals: { WebSocketPair: 'readonly' } },
+  },
+  {
+    files: ['jetstrike/shared/**/*.js'],
+    languageOptions: { globals: { ...globals.browser, ...globals.node } },
   },
   {
     rules: {

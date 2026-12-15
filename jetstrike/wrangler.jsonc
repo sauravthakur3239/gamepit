@@ -1,0 +1,18 @@
+// Cloudflare Workers config. Deploy with `npm run deploy` (or push to main), test locally with `npm run dev`.
+{
+  "name": "jetstrike",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  // copies public/ and shared/ into .cf-assets before every dev/deploy
+  "build": { "command": "node scripts/build-assets.mjs" },
+  "assets": { "directory": "./.cf-assets" },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOMS", "class_name": "JetRoom" },
+      { "name": "LOBBY", "class_name": "JetLobby" },
+    ],
+  },
+  // SQLite-backed classes are required on the Workers Free plan
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["JetRoom", "JetLobby"] }],
+  "observability": { "enabled": true },
+}

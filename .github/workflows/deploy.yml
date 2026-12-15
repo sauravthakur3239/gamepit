@@ -34,6 +34,9 @@ jobs:
             haulway:
               - *shared
               - 'haulway/**'
+            jetstrike:
+              - *shared
+              - 'jetstrike/**'
             ricochet:
               - *shared
               - 'ricochet/**'
@@ -43,7 +46,7 @@ jobs:
           MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           if [ "$MANUAL" = "true" ]; then
-            echo 'projects=["arcade","haulway","ricochet"]' >> "$GITHUB_OUTPUT"
+            echo 'projects=["arcade","haulway","jetstrike","ricochet"]' >> "$GITHUB_OUTPUT"
           else
             echo "projects=$(echo "$CHANGED" | jq -c 'map(select(. != "shared"))')" >> "$GITHUB_OUTPUT"
           fi
