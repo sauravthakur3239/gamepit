@@ -335,6 +335,8 @@ async function refreshLive() {
     const next = data.games || {};
     if (JSON.stringify(next) === JSON.stringify(live)) return; // nothing changed: leave the page alone
     live = next;
+    // refresh the numbers without replaying the slide-in (that only runs when the game changes)
+    $('heroContent').classList.remove('enter');
     $('heroContent').replaceChildren(...heroContent(hero.games[hero.i]));
     renderRooms();
     renderGrid();
