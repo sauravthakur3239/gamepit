@@ -2438,8 +2438,11 @@ function drawHUD(inp, chx, chy, scale, cx, cy) {
   const mmBottom = drawMinimap(cx, cy, scale, compact);
   const s = me.slots[me.cur],
     o = me.slots[1 - me.cur];
-  if (compact) drawCompactStatus(me, s, o, t, mmBottom + 8);
-  else {
+  // touch: health/ammo don't matter while dead, and the panel would sit under the death message
+  let statusBottom = mmBottom;
+  if (compact) {
+    if (me.alive) statusBottom = drawCompactStatus(me, s, o, t, mmBottom + 8);
+  } else {
     // bottom-left: hp + fuel
     const bx = 20,
       by = H - 72;
@@ -2585,7 +2588,13 @@ function drawHUD(inp, chx, chy, scale, cx, cy) {
   ctx.textAlign = 'left';
   ctx.font = '11px system-ui';
   ctx.fillStyle = 'rgba(255,255,255,0.5)';
-  ctx.fillText(`Room ${G.room} · ${G.ping}ms · ${pad ? '🎮' : compact ? '📱' : '⌨️'}`, 12, H - 6);
+  // touch: tucked under the status panel, since the bottom corners belong to the thumbsticks
+  if (compact) ctx.font = '10px system-ui';
+  ctx.fillText(
+    `Room ${G.room} · ${G.ping}ms · ${pad ? '🎮' : compact ? '📱' : '⌨️'}`,
+    compact ? 10 : 12,
+    compact ? statusBottom + 14 : H - 6,
+  );
   if (settings.fps) {
     const P = G.perf;
     panel(W - 210, 74, 200, 74);
@@ -2654,7 +2663,7 @@ function drawHUD(inp, chx, chy, scale, cx, cy) {
   // chat
   ctx.textAlign = 'left';
   ctx.font = '13px system-ui';
-  let cyy = compact ? H * 0.52 : H - 110,
+  let cyy = compact ? Math.max(H * 0.52, statusBottom + 30 + 2 * 21) : H - 110, // touch: 3 lines, below the status panel
     shown = 0;
   for (let i = G.chat.length - 1; i >= 0; i--) {
     if (compact && shown >= 3) break;
@@ -2713,17 +2722,23 @@ function drawHUD(inp, chx, chy, scale, cx, cy) {
   if (!me.alive && G.state === 'playing' && G.id) {
     ctx.fillStyle = 'rgba(0,0,0,0.3)';
     ctx.fillRect(-safe.l, -safe.t, innerWidth, innerHeight);
-    ctx.font = `900 italic ${Math.round(42 * Math.max(0.6, Math.min(1, W / 760)))}px system-ui`;
-    ctx.fillStyle = '#ff6b5b';
-    ctx.fillText(
+    const msg =
       me.killer && me.killer !== G.id
         ? `KILLED BY ${nameOf(me.killer).toUpperCase()}`
         : me.deathAt
           ? 'YOU DIED'
-          : 'GET READY',
-      W / 2,
-      H / 2 - 10,
-    );
+          : 'GET READY';
+    // touch: keep it between the minimap side and the button column
+    const room = compact ? W - 2 * (touch.buttonColumnWidth + 16) : W - 40;
+    let fs = Math.round(42 * Math.max(0.6, Math.min(1, W / 760)));
+    ctx.font = `900 italic ${fs}px system-ui`;
+    const tw = ctx.measureText(msg).width;
+    if (tw > room) {
+      fs = Math.max(18, Math.floor((fs * room) / tw));
+      ctx.font = `900 italic ${fs}px system-ui`;
+    }
+    ctx.fillStyle = '#ff6b5b';
+    ctx.fillText(msg, W / 2, H / 2 - 10);
     const left = Math.max(0, 3 - (t - me.deathAt));
     ctx.font = '18px system-ui';
     ctx.fillStyle = '#fff';
@@ -2851,7 +2866,7 @@ function drawCompactStatus(me, s, o, t, y) {
   const x = 14,
     w = 176;
   const lowPulse = me.alive && me.hp <= 25 && (t * 4) % 1 < 0.5;
-  panel(x - 6, y, w + 12, 74, lowPulse ? 'rgba(231,76,60,0.75)' : 'rgba(159,176,195,0.22)');
+  panel(x - 6, y, w + 12, s ? 74 : 38, lowPulse ? 'rgba(231,76,60,0.75)' : 'rgba(159,176,195,0.22)');
   bar(
     x,
     y + 8,
@@ -2864,7 +2879,7 @@ function drawCompactStatus(me, s, o, t, y) {
   );
   const stunned = t < me.stunUntil;
   bar(x, y + 24, w, 6, me.fuel / FUEL_MAX, stunned ? '#5fd0ff' : me.fuel < 20 ? '#e67e22' : '#4fb3ff');
-  if (!s) return;
+  if (!s) return y + 38;
   const Wd = WEAPONS[s.id];
   ctx.textAlign = 'left';
   ctx.font = 'bold 11px system-ui';
@@ -2887,6 +2902,7 @@ function drawCompactStatus(me, s, o, t, y) {
     line = s.reserve === 0 ? 'NO AMMO · swap ⇄' : 'TAP ⟳ TO RELOAD';
   } else ctx.fillStyle = '#c9d5e2';
   ctx.fillText(line, x, y + 64);
+  return y + 74;
 }
 
 function drawScoreboard() {

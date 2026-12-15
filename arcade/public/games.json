@@ -21,7 +21,8 @@
         "service": "JETSTRIKE",
         "path": "/api/rooms"
       },
-      "joinParam": "room"
+      "joinParam": "room",
+      "fullBleed": true
     },
     {
       "id": "ricochet",

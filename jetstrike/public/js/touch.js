@@ -19,6 +19,7 @@ const TOP = [
   ['menu', '⏸', 'edge'],
 ];
 import { controls } from './controls.js';
+import { safe } from './compat.js';
 
 const TAP_MS = 220,
   TAP_PX = 12;
@@ -205,8 +206,9 @@ export class TouchControls {
   placeIdle() {
     const r = this.radius(),
       y = innerHeight - r - Math.max(18, innerHeight * 0.06);
-    if (this.left.id === null) this.placeStick(this.els.ls, r + Math.max(24, innerWidth * 0.06), y, false);
-    if (this.right.id === null) this.placeStick(this.els.rs, innerWidth - r - Math.max(24, innerWidth * 0.2), y, false);
+    if (this.left.id === null) this.placeStick(this.els.ls, safe.l + r + Math.max(24, innerWidth * 0.06), y, false);
+    if (this.right.id === null)
+      this.placeStick(this.els.rs, innerWidth - safe.r - r - Math.max(24, innerWidth * 0.2), y, false);
     const base = Math.max(46, Math.min(78, Math.min(innerWidth, innerHeight) * 0.15));
     this.tbtn = Math.round(Math.max(42, Math.min(58, base * 0.78)) * controls.feel.touchBtn);
     this.root.style.setProperty('--tbtn', this.tbtn + 'px');
@@ -249,7 +251,8 @@ export class TouchControls {
       this.els.rs.classList.toggle('firing', v),
     );
     set('scope', st.scope, (v) => this.btn.zoom.classList.toggle('hidden', !v));
-    set('pick', st.canPickup, (v) => this.btn.pickup.classList.toggle('hot', v));
+    // only there when a weapon is in reach, so the button column stays small the rest of the time
+    set('pick', st.canPickup, (v) => this.btn.pickup.classList.toggle('hidden', !v));
     set('reload', st.needReload, (v) => this.btn.reload.classList.toggle('hot', v));
     set('nades', st.nadeText, (v) => {
       this.btn.grenade.querySelector('i').textContent = v;

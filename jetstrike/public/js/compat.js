@@ -51,11 +51,20 @@ export const fullscreen = {
 
 // Screen edges hidden by notches / rounded corners / the home bar (iPhone in landscape).
 // The page uses viewport-fit=cover, so the game world fills the whole screen and only the HUD keeps clear.
+// --sa-t/r/b/l (style.css) are the larger of the browser's own insets and the ones a host page
+// (the arcade's full-screen player) sends in, since browsers don't always pass them into a frame.
 const probe = document.createElement('div');
 probe.style.cssText =
   'position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;' +
-  'padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+  'padding:var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l)';
 document.documentElement.appendChild(probe);
+addEventListener('message', (e) => {
+  const d = e.data;
+  if (parent === window || e.source !== parent || d?.type !== 'arcade:safe-area') return;
+  for (const k of ['t', 'r', 'b', 'l'])
+    document.documentElement.style.setProperty(`--host-sa-${k}`, Math.max(0, Math.min(120, +d[k] || 0)) + 'px');
+  dispatchEvent(new Event('resize')); // the game re-reads the insets and re-lays out the HUD
+});
 export const safe = { t: 0, r: 0, b: 0, l: 0 };
 export function readSafeArea() {
   const cs = getComputedStyle(probe);

@@ -49,6 +49,7 @@ For live counts locally, also run the game's own `wrangler dev` in its folder (o
 - `logo` is optional: the second word is drawn in the accent colour.
 - Games added in the last 30 days get a NEW badge.
 - Lower `comingSoon` to 0 to hide the "Next game in the works" card.
+- `fullBleed: true` lets the game fill the whole screen in the installed app's player (`/play`), under the notch and home bar, and parks the ☰ button in the empty strip beside the notch. Only set it for a game that keeps its own HUD clear of those areas: the player sends it the inset sizes as a `{ type: 'arcade:safe-area', t, r, b, l }` message (CSS px), since browsers don't reliably pass `env(safe-area-inset-*)` into a frame. JetStrike reads it in `public/js/compat.js`.
 
 **Live player counts (optional, multiplayer games):** the game needs an endpoint returning
 `{ "rooms": [{ "code": "ABCD", "humans": 2, "bots": 3, "map": "…", "mode": "ffa" }] }`

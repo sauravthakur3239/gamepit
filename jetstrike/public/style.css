@@ -1,6 +1,13 @@
 * {
   box-sizing: border-box;
 }
+/* safe-area insets: the browser's own, or the ones the arcade player sends in (compat.js) */
+:root {
+  --sa-t: max(env(safe-area-inset-top), var(--host-sa-t, 0px));
+  --sa-r: max(env(safe-area-inset-right), var(--host-sa-r, 0px));
+  --sa-b: max(env(safe-area-inset-bottom), var(--host-sa-b, 0px));
+  --sa-l: max(env(safe-area-inset-left), var(--host-sa-l, 0px));
+}
 html,
 body {
   margin: 0;
@@ -578,16 +585,47 @@ label.check input {
 }
 .tbtns {
   position: absolute;
-  right: calc(10px + env(safe-area-inset-right));
-  top: calc(64px + env(safe-area-inset-top));
+  right: calc(10px + var(--sa-r));
+  top: calc(64px + var(--sa-t));
   display: grid;
   grid-template-columns: repeat(2, var(--tbtn));
+  /* fixed slots: a button that comes and goes (scope, pick up) never moves the others */
+  grid-template-areas:
+    'swap reload'
+    'grenade melee'
+    'zoom pickup';
   gap: 9px;
+}
+.t-swap {
+  grid-area: swap;
+}
+.t-reload {
+  grid-area: reload;
+}
+.t-grenade {
+  grid-area: grenade;
+}
+.t-melee {
+  grid-area: melee;
+}
+.t-zoom {
+  grid-area: zoom;
+}
+.t-pickup {
+  grid-area: pickup;
+}
+/* pick up only shows when a weapon is in reach: make it hard to miss */
+.tbtns .t-pickup {
+  border-color: #ffd166;
+  box-shadow:
+    0 0 0 3px rgba(255, 209, 102, 0.35),
+    0 0 16px rgba(255, 209, 102, 0.45);
+  animation: tpulse 1s ease-in-out infinite;
 }
 .ttop {
   position: absolute;
-  right: calc(10px + env(safe-area-inset-right));
-  top: calc(8px + env(safe-area-inset-top));
+  right: calc(10px + var(--sa-r));
+  top: calc(8px + var(--sa-t));
   display: flex;
   gap: 8px;
 }
@@ -847,7 +885,7 @@ body.touch #play {
 /* opened from the Home Screen: no browser bars, so a little breathing room under the status bar */
 @media (display-mode: standalone), (display-mode: fullscreen) {
   .overlay {
-    padding-top: max(10px, env(safe-area-inset-top));
+    padding-top: max(10px, var(--sa-t));
   }
 }
 

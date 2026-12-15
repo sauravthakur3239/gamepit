@@ -8,7 +8,9 @@ const iframe = $('game'),
   loader = $('loader'),
   menu = $('menu'),
   btn = $('menuBtn');
-let gameUrl = '';
+let gameUrl = '',
+  gameOrigin = '',
+  fullBleed = false;
 
 function fail(msg) {
   $('err').hidden = false;
@@ -39,12 +41,18 @@ async function start() {
   const room = params.get('room');
   if (room && /^[A-Za-z0-9_-]{1,16}$/.test(room)) url.searchParams.set(g.joinParam || 'room', room);
   gameUrl = url.href;
+  gameOrigin = url.origin;
+  // the game draws under the notch and home bar itself; it gets the inset sizes from sendInsets()
+  fullBleed = g.fullBleed === true;
+  document.documentElement.classList.toggle('full-bleed', fullBleed);
+  snap();
 
   if (/^#[0-9a-f]{3,8}$/i.test(g.accent || '')) document.documentElement.style.setProperty('--accent', g.accent);
   $('gTitle').textContent = g.title;
   document.title = `${g.title} · ARCADE`;
 
   const shown = Date.now();
+  iframe.addEventListener('load', sendInsets); // every load: restart reloads the game
   iframe.addEventListener(
     'load',
     () => {
@@ -110,21 +118,41 @@ function inset(name) {
 function place(x, y) {
   btn.style.transform = `translate3d(${x}px, ${y}px, 0)`;
 }
+const insets = () => ({ t: inset('--sat'), r: inset('--sar'), b: inset('--sab'), l: inset('--sal') });
 function snap() {
   const m = 10,
     w = btn.offsetWidth,
     h = btn.offsetHeight;
-  const sa = { t: inset('--sat'), r: inset('--sar'), b: inset('--sab'), l: inset('--sal') };
-  const x = pos.side === 'left' ? m + sa.l : innerWidth - w - m - sa.r;
+  const sa = insets();
+  const strip = pos.side === 'left' ? sa.l : sa.r;
   const minY = m + sa.t,
     maxY = innerHeight - h - m - sa.b;
-  place(x, Math.min(maxY, Math.max(minY, pos.y * innerHeight)));
+  let y = Math.min(maxY, Math.max(minY, pos.y * innerHeight));
+  // a full-screen game on a phone held sideways: sit in the empty strip beside the notch, off the game's HUD,
+  // and stay out of the strip's middle, where the notch / Dynamic Island is
+  if (fullBleed && strip >= w + 6) {
+    const x = (strip - w) / 2;
+    const notchTop = innerHeight * 0.3 - h,
+      notchBottom = innerHeight * 0.7;
+    if (y > notchTop && y < notchBottom) y = y + h / 2 < innerHeight / 2 ? notchTop : notchBottom;
+    place(pos.side === 'left' ? x : innerWidth - w - x, y);
+    return;
+  }
+  place(pos.side === 'left' ? m + sa.l : innerWidth - w - m - sa.r, y);
+}
+// browsers don't reliably pass the notch sizes into a frame, so a full-screen game is told them
+function sendInsets() {
+  if (fullBleed && gameOrigin && iframe.contentWindow)
+    iframe.contentWindow.postMessage({ type: 'arcade:safe-area', ...insets() }, gameOrigin);
 }
 // read the safe-area sizes through custom properties (env() can't be read from JS directly)
 document.documentElement.style.cssText +=
   ';--sat:env(safe-area-inset-top);--sar:env(safe-area-inset-right);--sab:env(safe-area-inset-bottom);--sal:env(safe-area-inset-left)';
 snap();
-addEventListener('resize', snap);
+addEventListener('resize', () => {
+  snap();
+  sendInsets();
+});
 
 let drag = null;
 btn.addEventListener('pointerdown', (e) => {
