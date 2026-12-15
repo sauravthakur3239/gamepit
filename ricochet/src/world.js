@@ -132,20 +132,42 @@ function boxGeometry(w, h, d, tile) {
 
 const TILE = { metal: 2.5, concrete: 3, dark: 3, crate: 1.2, hazard: 1, windows: 14 };
 
-function makeSky(theme) {
-  const geo = new THREE.SphereGeometry(900, 24, 12);
+// Sky dome: a gradient with a bright band at the horizon, a glow round the sun (or moon) and, at night, stars.
+function makeSky(theme, night) {
+  const geo = new THREE.SphereGeometry(900, 32, 16);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
-    uniforms: { top: { value: new THREE.Color(theme.top) }, horizon: { value: new THREE.Color(theme.horizon) } },
+    uniforms: {
+      top: { value: new THREE.Color(theme.top) },
+      horizon: { value: new THREE.Color(theme.horizon) },
+      sunCol: { value: new THREE.Color(theme.sun) },
+      sunDir: { value: new THREE.Vector3(...theme.sunDir).normalize() },
+      stars: { value: night ? 1 : 0 },
+    },
     vertexShader:
       'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-    fragmentShader:
-      'uniform vec3 top; uniform vec3 horizon; varying vec3 vP; void main(){ float h = clamp(vP.y*1.6, 0.0, 1.0); gl_FragColor = vec4(mix(horizon, top, pow(h, 0.7)), 1.0); }',
+    fragmentShader: `
+      uniform vec3 top; uniform vec3 horizon; uniform vec3 sunCol; uniform vec3 sunDir; uniform float stars;
+      varying vec3 vP;
+      void main(){
+        float h = clamp(vP.y * 1.6, 0.0, 1.0);
+        vec3 c = mix(horizon, top, pow(h, 0.7));
+        c += horizon * 0.22 * exp(-abs(vP.y) * 18.0);
+        float d = max(dot(vP, sunDir), 0.0);
+        c += sunCol * (pow(d, 12.0) * 0.28 + pow(d, 90.0) * 0.5 + smoothstep(0.9993, 0.9996, d) * (1.0 - stars * 0.4));
+        if (stars > 0.5) {
+          vec3 q = floor(vP * 260.0);
+          float n = fract(sin(dot(q, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+          c += vec3(0.75, 0.82, 1.0) * step(0.9975, n) * (n - 0.9975) * 300.0 * smoothstep(0.06, 0.35, vP.y);
+        }
+        gl_FragColor = vec4(c, 1.0);
+      }`,
   });
   const m = new THREE.Mesh(geo, mat);
   m.renderOrder = -10;
+  m.userData.dispose = true;
   return m;
 }
 
@@ -157,7 +179,7 @@ export function buildLevel(level, scene, { mobile }) {
 
   scene.fog = new THREE.Fog(theme.fog, theme.fogNear, theme.fogFar);
   scene.background = new THREE.Color(theme.horizon);
-  const sky = makeSky(theme);
+  const sky = makeSky(theme, level.time === 'night');
   root.add(sky);
 
   const hemi = new THREE.HemisphereLight(theme.hemiSky, theme.hemiGround, theme.hemiI);
@@ -289,10 +311,87 @@ export function buildLevel(level, scene, { mobile }) {
     return r;
   });
 
+  const dust = makeDust(level, mobile ? 110 : 240);
+  root.add(dust.points);
+
   root.updateMatrixWorld(true);
-  const world = { root, colliders, robots, barrels, movers, sniperPos, theme, sun, clock: 0 };
-  world.update = (dt) => updateMovers(world, dt);
+  const world = { root, colliders, robots, barrels, movers, sniperPos, theme, sun, dust: dust.points, clock: 0 };
+  world.update = (dt) => {
+    updateMovers(world, dt);
+    dust.update(dt);
+  };
   return world;
+}
+
+// Dust drifting in the air between the sniper and the targets: catches the light and gives the scene depth.
+let dustTex = null;
+function makeDust(level, n) {
+  if (!dustTex) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 32;
+    const g = c.getContext('2d');
+    const grad = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(0.4, 'rgba(255,255,255,0.35)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 32, 32);
+    dustTex = new THREE.CanvasTexture(c);
+  }
+  const s = new THREE.Vector3(...level.sniper.pos);
+  const c = new THREE.Vector3(...(level.center || [0, 0, -50]));
+  const along = c.clone().sub(s).setY(0);
+  const len = along.length() * 1.15;
+  along.normalize();
+  const side = new THREE.Vector3(-along.z, 0, along.x);
+  const rnd = mulberry(level.id.length * 31 + 7);
+  const pos = new Float32Array(n * 3);
+  const base = new Float32Array(n * 3);
+  const seed = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = 0.04 + rnd() * 0.96;
+    const p = s
+      .clone()
+      .addScaledVector(along, t * len)
+      .addScaledVector(side, (rnd() - 0.5) * (14 + 50 * t));
+    p.y = 0.3 + rnd() * (3 + 16 * t);
+    base.set([p.x, p.y, p.z], i * 3);
+    seed[i] = rnd() * 100;
+  }
+  pos.set(base);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const night = level.time === 'night';
+  const mat = new THREE.PointsMaterial({
+    size: 0.05,
+    map: dustTex,
+    color: night ? '#9fc4ff' : level.time === 'dusk' ? '#ffc394' : '#fff1d6',
+    transparent: true,
+    opacity: night ? 0.5 : 0.55,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: true,
+  });
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  points.raycast = () => {};
+  points.userData.dispose = true;
+  let t = 0;
+  return {
+    points,
+    update(dt) {
+      if (!points.visible) return;
+      t += dt;
+      for (let i = 0; i < n; i++) {
+        const k = seed[i];
+        const j = i * 3;
+        pos[j] = base[j] + Math.sin(t * 0.21 + k) * 1.6 + t * 0.25;
+        pos[j + 1] = base[j + 1] + Math.sin(t * 0.33 + k * 1.7) * 0.6;
+        pos[j + 2] = base[j + 2] + Math.cos(t * 0.17 + k * 0.6) * 1.6;
+      }
+      geo.attributes.position.needsUpdate = true;
+    },
+  };
 }
 
 function updateMovers(world, dt) {
@@ -321,9 +420,10 @@ export function setEnvMap(tex) {
   }
 }
 
-// Turn shadows on or off (graphics quality).
+// Turn shadows and drifting dust on or off (graphics quality).
 export function setShadows(world, on) {
   world.sun.castShadow = on;
+  world.dust.visible = on;
 }
 
 function mulberry(a) {
@@ -340,5 +440,6 @@ export function disposeLevel(world, scene) {
   scene.remove(world.root);
   world.root.traverse((o) => {
     if (o.geometry) o.geometry.dispose();
+    if (o.userData.dispose) o.material.dispose();
   });
 }

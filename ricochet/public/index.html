@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#0b1118" />
+    <meta name="theme-color" content="#070a0d" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta
@@ -18,10 +18,13 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='26' fill='none' stroke='%237fe6ff' stroke-width='5'/%3E%3Cpath d='M32 4v18M32 42v18M4 32h18M42 32h18' stroke='%237fe6ff' stroke-width='5'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%23ff3b4e'/%3E%3C/svg%3E"
     />
+    <link rel="preload" href="fonts/big-shoulders-stencil.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="fonts/big-shoulders-text.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
     <canvas id="game"></canvas>
+    <div id="atmo" aria-hidden="true"></div>
     <div id="touch"></div>
 
     <!-- scope and reticle -->
@@ -43,18 +46,20 @@
       </svg>
     </div>
     <div id="reticle"><i></i></div>
+    <div id="hitmark" aria-hidden="true"></div>
     <div id="flash"></div>
+    <div id="impact" aria-hidden="true"></div>
 
     <!-- in-game HUD -->
     <div id="hud" class="hidden">
       <div class="tl">
         <button id="pauseBtn" class="icon" aria-label="Pause">II</button>
-        <div>
+        <div class="plate">
           <div id="lvlName"></div>
-          <div class="sub">ROBOTS <b id="robots"></b></div>
+          <div id="robots" role="img"></div>
         </div>
       </div>
-      <div class="tc">
+      <div class="tc plate">
         <div id="score">0</div>
         <div id="range"></div>
       </div>
@@ -81,22 +86,29 @@
     <div id="camOverlay" class="hidden">
       <div class="bar top"></div>
       <div class="bar bottom"></div>
-      <div class="label">● BULLET CAM</div>
+      <div class="vignette"></div>
+      <div class="label"><i></i>Bullet cam <span id="camSlow"></span></div>
       <div id="camInfo"></div>
       <div class="skip">tap to skip</div>
     </div>
 
     <!-- screens -->
     <div id="title" class="screen">
-      <div class="panel center">
-        <h1 class="logo"><span>RICO</span>CHET</h1>
+      <div class="front">
+        <h1 class="logo" aria-label="Ricochet">
+          <span>Ricochet</span>
+          <svg class="tracer" viewBox="0 0 600 160" preserveAspectRatio="none" aria-hidden="true">
+            <polyline points="-10,150 120,18 250,140 380,22 470,112 560,60" pathLength="1" />
+            <circle cx="560" cy="60" r="7" />
+          </svg>
+        </h1>
         <p class="tag">Bank your shots. Ride the bullet.</p>
-        <button id="playBtn" class="big">PLAY</button>
-        <p id="controlsHint" class="controls"></p>
+        <button id="playBtn" class="big">Play</button>
         <div class="row slim">
-          <button id="soundBtn" class="small">Sound: on</button><button id="settingsBtn" class="small">Settings</button>
+          <button id="settingsBtn" class="small">Settings</button><button id="soundBtn" class="small">Sound: on</button>
         </div>
       </div>
+      <p id="controlsHint" class="controls"></p>
     </div>
 
     <div id="levels" class="screen hidden">
@@ -111,10 +123,11 @@
       <div class="panel center">
         <h2 id="resTitle"></h2>
         <div id="resStars"></div>
+        <div id="resAmmo"></div>
         <div id="resScore"></div>
         <p id="resInfo"></p>
         <div class="row">
-          <button id="nextBtn" class="big">NEXT</button>
+          <button id="nextBtn" class="big">Next level</button>
           <button id="retryBtn">Retry</button>
           <button id="resLevels">Levels</button>
         </div>
@@ -123,10 +136,10 @@
     </div>
 
     <div id="pause" class="screen hidden">
-      <div class="panel center">
+      <div class="front">
         <h2>Paused</h2>
         <div class="row">
-          <button id="resumeBtn" class="big">RESUME</button>
+          <button id="resumeBtn" class="big">Resume</button>
           <button id="pRestart">Restart</button>
           <button id="pLevels">Levels</button>
         </div>
@@ -165,7 +178,7 @@
           ></label>
         </div>
         <div class="row">
-          <button id="settingsBack" class="big">DONE</button><button id="tutorialBtn">Replay tutorial</button>
+          <button id="settingsBack" class="big">Done</button><button id="tutorialBtn">Replay tutorial</button>
         </div>
       </div>
     </div>

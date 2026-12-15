@@ -1,7 +1,7 @@
 // Ricochet: trick-shot sniper game. Bank bullets off metal, ride the bullet cam.
 import * as THREE from 'three';
 import { LEVELS } from './levels.js';
-import { buildLevel, disposeLevel, setShadows, setEnvMap } from './world.js';
+import { buildLevel, disposeLevel, setShadows, setEnvMap, THEMES } from './world.js';
 import { FX } from './fx.js';
 import { tracePath, pointAt, MAX_BOUNCES } from './ballistics.js';
 import { Input } from './input.js';
@@ -24,6 +24,7 @@ const CHAIN_DELAY = 0.18; // seconds (game time) between links of a chain reacti
 const params = new URLSearchParams(location.search);
 const DEV = params.has('dev');
 const mobile = matchMedia('(pointer: coarse)').matches;
+const calm = matchMedia('(prefers-reduced-motion: reduce)'); // skip extra shake and hit-stop
 
 // ---------- renderer / scene ----------
 const canvas = $('game');
@@ -168,7 +169,7 @@ function makeMarker() {
 const pmrem = new THREE.PMREMGenerator(renderer);
 let envRT = null;
 function captureEnv(level) {
-  const hidden = [preview.ring1, preview.ring2, preview.line, fx.bullet].filter((o) => o.visible);
+  const hidden = [preview.ring1, preview.ring2, preview.line, fx.bullet, G.world.dust].filter((o) => o.visible);
   for (const o of hidden) o.visible = false;
   const c = level.center || [0, 0, -50];
   const rt = pmrem.fromScene(scene, 0.02, 0.1, 1200, { position: new THREE.Vector3(c[0], c[1] + 2.5, c[2]) });
@@ -241,6 +242,7 @@ function startLevel(i) {
   G.bullets = G.level.bullets;
   G.shots = 0;
   G.score = 0;
+  clearTimeout(popup.t);
   G.kills = 0;
   G.cooldown = 0.4;
   G.zoomIdx = 0;
@@ -289,16 +291,58 @@ function robotsLeft() {
   return G.world.robots.filter((r) => r.alive).length;
 }
 
-function updateHud() {
-  $('robots').textContent = `${robotsLeft()} / ${G.world.robots.length}`;
-  $('score').textContent = G.score.toLocaleString();
-  const ammo = $('ammo');
-  ammo.innerHTML = '';
-  for (let i = 0; i < G.level.bullets; i++) {
-    const b = document.createElement('i');
-    if (i >= G.bullets) b.className = 'spent';
-    ammo.appendChild(b);
+// restart a CSS animation class on an element
+function replay(el, cls = 'go') {
+  el.classList.remove(cls);
+  void el.offsetWidth;
+  el.classList.add(cls);
+}
+
+// The score counts up to its new value instead of jumping.
+const scoreShown = { v: 0, from: 0, to: 0, t0: 0, raf: 0 };
+function setScore(v, animate) {
+  const el = $('score');
+  cancelAnimationFrame(scoreShown.raf);
+  if (!animate || calm.matches || v <= scoreShown.v) {
+    scoreShown.v = scoreShown.to = v;
+    el.classList.remove('bump');
+    el.textContent = v.toLocaleString();
+    return;
   }
+  Object.assign(scoreShown, { from: scoreShown.v, to: v, t0: performance.now() });
+  replay(el, 'bump');
+  const step = (now) => {
+    const k = Math.min(1, (now - scoreShown.t0) / 650);
+    scoreShown.v = Math.round(scoreShown.from + (scoreShown.to - scoreShown.from) * (1 - (1 - k) ** 3));
+    el.textContent = scoreShown.v.toLocaleString();
+    if (k < 1) scoreShown.raf = requestAnimationFrame(step);
+    else el.classList.remove('bump');
+  };
+  scoreShown.raf = requestAnimationFrame(step);
+}
+
+function updateHud() {
+  // one pip per robot; a pip that just went down flashes
+  const pips = $('robots');
+  const robots = G.world.robots;
+  if (pips.children.length !== robots.length) pips.replaceChildren(...robots.map(() => document.createElement('i')));
+  robots.forEach((r, i) => {
+    const pip = pips.children[i];
+    if (!r.alive && !pip.classList.contains('down')) {
+      pip.classList.add('down');
+      replay(pip, 'hit');
+    } else if (r.alive) pip.classList.remove('down', 'hit');
+  });
+  pips.setAttribute('aria-label', `${robotsLeft()} of ${robots.length} robots left`);
+  if (scoreShown.to !== G.score || G.score === 0) setScore(G.score, G.score > scoreShown.v);
+  const ammo = $('ammo');
+  if (ammo.children.length !== G.level.bullets)
+    ammo.replaceChildren(...Array.from({ length: G.level.bullets }, () => document.createElement('i')));
+  [...ammo.children].forEach((b, i) => {
+    b.classList.toggle('spent', i >= G.bullets);
+    b.classList.toggle('last', G.bullets === 1 && i === 0);
+    if (i < G.bullets) b.classList.remove('eject');
+  });
   $('zoomBtn').textContent = ZOOMS[G.zoomIdx] === 1 ? 'ZOOM' : `${ZOOMS[G.zoomIdx]}×`;
   document.body.classList.toggle('scoped', ZOOMS[G.zoomIdx] > 1 && G.state === 'aim');
   $('tiltBtn').classList.toggle('on', input.gyroOn);
@@ -347,6 +391,9 @@ function fire() {
   const path = tracePath(origin, dir, G.world.colliders, G.world.robots);
   const predicted = predictKills(path);
   sfx.shot();
+  const round = $('ammo').children[G.bullets];
+  if (round) replay(round, 'eject');
+  replay(document.body, 'kick');
   // the bullet cam shows its own muzzle blast; a scope shot gets the screen flash
   if (predicted.killed.size) startBulletCam(path, predicted);
   else {
@@ -541,7 +588,9 @@ function finishShot(shot) {
     if (kills.some((k) => k.s > 75)) lines.push('LONG SHOT');
     if (!lines.length) lines.push('HIT');
     G.score += pts;
+    scoreShown.to = G.score; // updateHud leaves the counter alone; popup() counts it up
     popup(lines, `+${pts}`);
+    replay($('hitmark'));
   }
   updateHud();
   // Show the result after a beat, unless the player restarted or left for the menu in the meantime.
@@ -556,10 +605,13 @@ function finishShot(shot) {
 
 function popup(lines, pts) {
   const el = $('popup');
-  el.innerHTML = lines.map((l) => `<div>${l}</div>`).join('') + `<b>${pts}</b>`;
-  el.classList.remove('go');
-  void el.offsetWidth;
-  el.classList.add('go');
+  el.innerHTML =
+    lines.map((l, i) => `<div style="--i:${i}">${l}</div>`).join('') + `<b style="--i:${lines.length}">${pts}</b>`;
+  replay(el);
+  // the score counts up as the points arrive at it
+  const delay = calm.matches ? 0 : 1650 + lines.length * 120;
+  clearTimeout(popup.t);
+  popup.t = setTimeout(() => setScore(G.score, true), delay);
 }
 
 // ---------- bullet cam ----------
@@ -594,6 +646,7 @@ function startBulletCam(path, predicted) {
   camera.fov = 50;
   show('camOverlay', true);
   $('camInfo').textContent = '';
+  $('camSlow').textContent = '';
   G.lastClip = false;
   clips.start();
   sfx.whoosh();
@@ -606,6 +659,12 @@ const bulletDir = new THREE.Vector3();
 
 function updateCam(dt) {
   const c = G.cam;
+  // hit-stop: hold the frame for a moment when the bullet connects
+  if (c.freeze > 0) {
+    c.freeze -= dt;
+    camShake(c, dt);
+    return 0;
+  }
   c.t += dt;
   let timeScale;
   if (c.phase === 'fly') {
@@ -627,6 +686,14 @@ function updateCam(dt) {
     runEvents(G.shot, c.s, 0.45);
     for (let i = before; i < G.shot.ei; i++) {
       const e = c.path.events[i];
+      if (e.type === 'robot' || e.type === 'barrel') {
+        replay($('impact'));
+        if (!calm.matches) {
+          c.freeze = e.type === 'barrel' ? 0.06 : 0.09; // a beat of hit-stop
+          c.shake = e.type === 'barrel' ? 0.9 : 0.55;
+        }
+      }
+      if (e.type !== 'end') replay($('camInfo'));
       if (e.type === 'bounce')
         $('camInfo').textContent = `BOUNCE ${c.path.events.slice(0, i + 1).filter((x) => x.type === 'bounce').length}`;
       if (e.type === 'robot') $('camInfo').textContent = e.part === 'head' ? 'HEADSHOT' : 'HIT';
@@ -693,8 +760,20 @@ function updateCam(dt) {
     fx.fadeTrail(dt);
     if (k >= 1) endBulletCam();
   }
+  camShake(c, dt);
   camera.updateProjectionMatrix();
+  const slow = `×${timeScale < 1 ? timeScale.toPrecision(2) : timeScale.toFixed(1)}`;
+  if (slow !== c.slow) $('camSlow').textContent = c.slow = slow;
   return timeScale;
+}
+
+// a small, quickly fading camera shake after a hit in the bullet cam
+function camShake(c, dt) {
+  if (!c.shake) return;
+  c.shake = Math.max(0, c.shake - dt * 2.5);
+  const a = c.shake * c.shake * 0.03;
+  camera.rotateX((Math.random() - 0.5) * a);
+  camera.rotateY((Math.random() - 0.5) * a);
 }
 
 function skipCam() {
@@ -756,12 +835,46 @@ function levelResult(won) {
     sfx.lose();
   }
   $('resStars').innerHTML = won
-    ? [1, 2, 3].map((i) => `<span class="${i <= stars ? 'on' : ''}">★</span>`).join('')
+    ? [1, 2, 3].map((i) => `<span class="${i <= stars ? 'on' : ''}" style="--i:${i - 1}">★</span>`).join('')
     : '';
-  $('resScore').textContent = won ? G.score.toLocaleString() : '';
+  $('resAmmo').innerHTML = won
+    ? ''
+    : Array.from({ length: G.level.bullets }, (_, i) => `<i style="--i:${i}"></i>`).join('');
+  countResult(won ? G.score : null, stars);
   show('nextBtn', won && G.levelIndex < LEVELS.length - 1);
+  // after a loss, Retry is the main button
+  $('retryBtn').classList.toggle('big', !won);
   show('saveClipBtn', G.lastClip && clips.supported);
   setScreen('result');
+}
+
+// Win screen: each earned star lands with a tick, then the score counts up.
+function countResult(score, stars) {
+  const el = $('resScore');
+  clearTimeout(countResult.t);
+  cancelAnimationFrame(countResult.raf);
+  if (score == null) {
+    el.textContent = '';
+    return;
+  }
+  if (calm.matches) {
+    el.textContent = score.toLocaleString();
+    return;
+  }
+  el.textContent = '0';
+  for (let i = 0; i < stars; i++) setTimeout(() => G.state === 'result' && sfx.click(), 600 + i * 280);
+  countResult.t = setTimeout(
+    () => {
+      const t0 = performance.now();
+      const step = (now) => {
+        const k = Math.min(1, (now - t0) / 900);
+        el.textContent = Math.round(score * (1 - (1 - k) ** 3)).toLocaleString();
+        if (k < 1) countResult.raf = requestAnimationFrame(step);
+      };
+      countResult.raf = requestAnimationFrame(step);
+    },
+    600 + stars * 280,
+  );
 }
 
 function renderLevels() {
@@ -772,6 +885,9 @@ function renderLevels() {
     const p = progress[l.id];
     const b = document.createElement('button');
     b.className = 'lvl' + (unlocked ? '' : ' locked');
+    const sky = THEMES[l.time] || THEMES.day;
+    b.style.setProperty('--sky-top', sky.top);
+    b.style.setProperty('--sky-horizon', sky.horizon);
     b.innerHTML =
       `<span class="num">${i + 1}</span><span class="nm">${l.name}</span><span class="sb">${l.sub}</span>` +
       `<span class="st">${[1, 2, 3].map((s) => `<i class="${p && p.stars >= s ? 'on' : ''}">★</i>`).join('')}</span>` +
@@ -946,6 +1062,7 @@ function updatePreview(fov) {
   $('reticle').classList.toggle('onTarget', !!first && (first.type === 'robot' || first.type === 'barrel'));
   const dist = first ? Math.round(first.s) : null;
   $('range').textContent = dist ? `${dist} m` : '';
+  $('range').classList.toggle('bounce', !!first && first.type === 'bounce');
   if (!first || first.type === 'end') {
     P.ring1.visible = P.ring2.visible = P.line.visible = false;
     return;
