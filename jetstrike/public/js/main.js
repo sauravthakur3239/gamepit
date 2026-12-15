@@ -39,8 +39,25 @@ const COLORS = [
   '#ecf0f1',
   '#95a5a6',
 ];
-const TEAM_NAMES = ['RED', 'BLUE'],
+const TEAM_NAMES = ['Red', 'Blue'],
   TEAM_COL = ['#ff5a4e', '#4aa3ff'];
+// HUD type and colour (flight-deck livery, matches style.css)
+const FD = "'Big Shoulders Display', 'Barlow Semi Condensed', system-ui, sans-serif",
+  FU = "'Barlow Semi Condensed', system-ui, sans-serif";
+const HUD = {
+  amber: '#ffb627',
+  soft: '#ffd27a',
+  thrust: '#ff6a1a',
+  fuel: '#5fd0ff',
+  red: '#ff4b3e',
+  paint: '#eee8dc',
+  muted: '#a3adba',
+  dim: '#6f7a89',
+  hp: (hp) => (hp > 50 ? '#5ee06a' : hp > 25 ? '#ffb627' : '#ff4b3e'),
+};
+// canvas text only uses a web font once it has loaded: ask for them up front
+if (document.fonts)
+  for (const f of [`900 20px ${FD}`, `600 14px ${FU}`, `700 14px ${FU}`]) document.fonts.load(f).catch(() => {});
 // World pixels visible across the screen width. Smaller = more zoomed in (bigger characters).
 const VIEW_W = 1150,
   SCOPE_W = 2100,
@@ -403,6 +420,10 @@ function startGame(rejoin = null) {
     cam: { x: 0, y: 0 },
     viewW: VIEW_W,
     shake: 0,
+    kick: { x: 0, y: 0 },
+    killMark: 0,
+    ammoPop: 0,
+    endT: 0,
     hitMark: 0,
     hitHead: false,
     dmgFlash: 0,
@@ -932,6 +953,7 @@ function onEvent(e) {
         input.rumble(0.5, 0.3, 120);
         const src = e.by && e.by !== G.id ? bodyPos(e.by) : null;
         if (src) {
+          addKick(Math.atan2(me.y - src.y, me.x - src.x), 3 + e.d / 8);
           G.dmgDirs.push({ a: Math.atan2(src.y - me.y, src.x - me.x), t: G.t });
           if (G.dmgDirs.length > 6) G.dmgDirs.shift();
         }
@@ -972,6 +994,8 @@ function onEvent(e) {
         me.alive = false;
         me.deathAt = G.t;
         me.killer = e.k;
+        me.killW = e.w;
+        me.killH = !!e.h;
         me.reloadEnd = 0;
         me.burstLeft = 0;
         G.streak = 0;
@@ -991,7 +1015,12 @@ function onEvent(e) {
         G.streak = G.t - G.lastKillT < 4.5 ? G.streak + 1 : 1;
         G.lastKillT = G.t;
         const words = ['', '', 'DOUBLE KILL', 'TRIPLE KILL', 'MULTI KILL', 'RAMPAGE', 'UNSTOPPABLE'];
-        banner(`${e.h ? 'HEADSHOT · ' : ''}ELIMINATED ${nameOf(e.v)}`, e.h ? '#ffd23f' : '#ff6b5b', 2);
+        G.killMark = 0.4;
+        if (vb) {
+          part({ type: 'ring', x: vb.x, y: vb.y - 20, life: 0.4, size: 70, color: e.h ? '#ffd23f' : HUD.amber });
+          part({ type: 'glow', x: vb.x, y: vb.y - 20, life: 0.25, size: 80, color: colorOf(e.v) });
+        }
+        banner(`${e.h ? 'Headshot! ' : ''}Eliminated ${nameOf(e.v)}`, e.h ? '#ffd23f' : '#ff6b5b', 2);
         if (G.streak >= 2) banner(words[Math.min(G.streak, 6)], '#ffb03a', 2.2, 'big');
         play('kill');
       }
@@ -1020,6 +1049,7 @@ function onEvent(e) {
         G.cam.x = e.x;
         G.cam.y = e.y;
         play('spawn');
+        part({ type: 'beam', x: e.x, y: e.y, life: 0.55, size: 46, color: '#8fd8ff' });
         for (let i = 0; i < 14; i++) {
           const a = Math.random() * Math.PI * 2;
           part({
@@ -1070,6 +1100,7 @@ function onEvent(e) {
       break;
     case 'end':
       G.state = 'ended';
+      G.endT = G.t;
       G.standings = e.standings;
       G.endAt = G.t + e.next;
       G.ts = e.ts || G.ts;
@@ -1114,6 +1145,12 @@ function onEvent(e) {
 // =================================================================== FX
 function addShake(v) {
   if (settings.shake) G.shake = Math.max(G.shake, v);
+}
+// a camera jolt in one direction (recoil, getting hit); it springs back on its own
+function addKick(a, v) {
+  if (!settings.shake) return;
+  G.kick.x += Math.cos(a) * v;
+  G.kick.y += Math.sin(a) * v;
 }
 function part(o) {
   if (G.parts.length >= quality.partMax) return;
@@ -1474,6 +1511,8 @@ function tryFire(inp) {
   const key = G.id + ':' + seq;
   me.recoil = 3 + W.shake;
   addShake(W.shake * 0.8);
+  addKick(a + Math.PI, 1.5 + W.shake * 0.9);
+  G.ammoPop = 1;
   if (W.kind === 'rail') {
     const ex = ox + Math.cos(a) * W.range,
       ey = oy + Math.sin(a) * W.range;
@@ -2143,7 +2182,12 @@ function frame(nowMs) {
   G.cam.x += (tx - G.cam.x) * Math.min(1, dt * camK);
   G.cam.y += (ty - G.cam.y) * Math.min(1, dt * camK);
   G.shake = Math.max(0, G.shake - dt * 30);
+  const kd = Math.exp(-dt * 16);
+  G.kick.x *= kd;
+  G.kick.y *= kd;
   G.hitMark = Math.max(0, G.hitMark - dt);
+  G.killMark = Math.max(0, G.killMark - dt);
+  G.ammoPop = Math.max(0, G.ammoPop - dt * 7);
   G.dmgFlash = Math.max(0, G.dmgFlash - dt * 1.5);
 
   const hidden = document.hidden;
@@ -2182,8 +2226,11 @@ function draw(inp, rx, ry, scoped) {
   if (G.viewW > map.pw) cx = map.pw / 2;
   if (viewH > map.ph) cy = map.ph / 2;
   G.view = { cx, cy, scale };
-  cx += (Math.random() - 0.5) * G.shake;
-  cy += (Math.random() - 0.5) * G.shake;
+  // smooth shake (incommensurate sines, not a new random offset every frame) plus a directional kick
+  const sh = G.shake * 0.42,
+    st = G.t * 34;
+  cx += sh * (Math.sin(st) * 0.6 + Math.sin(st * 2.31 + 1.7) * 0.4) + G.kick.x;
+  cy += sh * (Math.sin(st * 1.13 + 4.1) * 0.6 + Math.sin(st * 2.77) * 0.4) + G.kick.y;
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   world.drawBackground(ctx, { x: cx, y: cy }, CW, CH, t);
@@ -2293,12 +2340,62 @@ function draw(inp, rx, ry, scoped) {
   drawHUD(inp, chx / dpr, chy / dpr, scale / dpr, cx, cy);
 }
 
-let vigCache = null;
+let vigCache = null,
+  gradeCache = null,
+  hazardPat = null;
+// edge darkening that keeps the eye on the middle of the screen (one cached image, cheap on phones)
+function drawGrade(W, H) {
+  if (!gradeCache) {
+    gradeCache = document.createElement('canvas');
+    gradeCache.width = 256;
+    gradeCache.height = 256;
+    const g = gradeCache.getContext('2d');
+    const gr = g.createRadialGradient(128, 128, 70, 128, 128, 184);
+    gr.addColorStop(0, 'rgba(4,6,10,0)');
+    gr.addColorStop(1, 'rgba(4,6,10,0.42)');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 256, 256);
+  }
+  ctx.drawImage(gradeCache, 0, 0, W, H);
+}
+function hazard() {
+  if (!hazardPat) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 16;
+    const g = c.getContext('2d');
+    g.fillStyle = '#1a1410';
+    g.fillRect(0, 0, 16, 16);
+    g.fillStyle = HUD.amber;
+    g.beginPath();
+    g.moveTo(0, 16);
+    g.lineTo(8, 0);
+    g.lineTo(16, 0);
+    g.lineTo(8, 16);
+    g.closePath();
+    g.fill();
+    g.beginPath();
+    g.moveTo(16, 8);
+    g.lineTo(16, 16);
+    g.lineTo(12, 16);
+    g.closePath();
+    g.fill();
+    g.beginPath();
+    g.moveTo(0, 0);
+    g.lineTo(4, 0);
+    g.lineTo(0, 8);
+    g.closePath();
+    g.fill();
+    hazardPat = ctx.createPattern(c, 'repeat');
+  }
+  return hazardPat;
+}
 function drawHUD(inp, chx, chy, scale, cx, cy) {
   const me = G.me,
     t = G.t;
   let W = innerWidth,
     H = innerHeight;
+  const ended = G.state === 'ended';
+  drawGrade(W, H);
   const low = me.alive ? Math.max(0, (40 - me.hp) / 40) : 0;
   const vg = Math.max(G.dmgFlash, low * (0.5 + 0.2 * Math.sin(t * 5)));
   if (vg > 0.01) {
@@ -2331,7 +2428,7 @@ function drawHUD(inp, chx, chy, scale, cx, cy) {
     ctx.save();
     ctx.translate(psx, psy);
     ctx.rotate(d.a);
-    ctx.fillStyle = `rgba(255,50,40,${0.75 * (1 - age / 1.2)})`;
+    ctx.fillStyle = `rgba(255,60,45,${0.8 * (1 - age / 1.2)})`;
     ctx.beginPath();
     ctx.moveTo(105, -20);
     ctx.lineTo(132, 0);
@@ -2365,64 +2462,7 @@ function drawHUD(inp, chx, chy, scale, cx, cy) {
   }
 
   ctx.textBaseline = 'alphabetic';
-  if (me.alive && !G.paused) {
-    const W0 = curW();
-    const spread = (W0 ? 6 + W0.spread * 60 : 8) + me.recoil * 1.4;
-    ctx.strokeStyle = 'rgba(0,0,0,0.5)';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    for (const [dx, dy] of [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1],
-    ]) {
-      ctx.moveTo(chx + dx * spread, chy + dy * spread);
-      ctx.lineTo(chx + dx * (spread + 7), chy + dy * (spread + 7));
-    }
-    ctx.stroke();
-    ctx.strokeStyle = G.hitMark > 0 ? (G.hitHead ? '#ffd23f' : '#ff4d4d') : 'rgba(255,255,255,0.95)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    if (G.hitMark > 0) {
-      ctx.beginPath();
-      for (const [dx, dy] of [
-        [1, 1],
-        [-1, 1],
-        [1, -1],
-        [-1, -1],
-      ]) {
-        ctx.moveTo(chx + dx * 4, chy + dy * 4);
-        ctx.lineTo(chx + dx * 10, chy + dy * 10);
-      }
-      ctx.stroke();
-    }
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(chx - 1, chy - 1, 2, 2);
-    if (me.jetting || me.fuel < 45 || t < me.stunUntil) {
-      const fk = Math.max(0, Math.min(1, me.fuel / FUEL_MAX));
-      const a0 = -0.45,
-        span = 0.9;
-      ctx.strokeStyle = 'rgba(0,0,0,0.45)';
-      ctx.lineWidth = 3.5;
-      ctx.beginPath();
-      ctx.arc(chx, chy, 24, a0, a0 + span);
-      ctx.stroke();
-      ctx.strokeStyle = t < me.stunUntil ? '#5fd0ff' : me.fuel < 20 ? '#e67e22' : '#4fb3ff';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.arc(chx, chy, 24, a0 + span * (1 - fk), a0 + span);
-      ctx.stroke();
-    }
-    if (me.reloadEnd) {
-      const k = 1 - (me.reloadEnd - t) / WEAPONS[me.slots[me.cur].id].reload;
-      ctx.strokeStyle = '#ffd166';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(chx, chy, 20, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * k);
-      ctx.stroke();
-    }
-  }
+  if (me.alive && !G.paused && !ended) drawCrosshair(me, t, chx, chy);
 
   // everything below is pinned to screen edges: keep it clear of notches and rounded corners
   ctx.translate(safe.l, safe.t);
@@ -2435,166 +2475,43 @@ function drawHUD(inp, chx, chy, scale, cx, cy) {
   const fam = padFamily(input.padName);
   const key = (action, touchLbl) =>
     compact && touchLbl ? touchLbl : bindLabel(action, pad ? 'pad' : 'kbm', fam) || '—';
-  const mmBottom = drawMinimap(cx, cy, scale, compact);
+  // after a match only the results matter: the scoreboard takes over the screen
+  const mmBottom = ended ? 14 : drawMinimap(cx, cy, scale, compact);
   const s = me.slots[me.cur],
     o = me.slots[1 - me.cur];
   // touch: health/ammo don't matter while dead, and the panel would sit under the death message
   let statusBottom = mmBottom;
-  if (compact) {
+  if (ended) {
+    /* no status panels */
+  } else if (compact) {
     if (me.alive) statusBottom = drawCompactStatus(me, s, o, t, mmBottom + 8);
   } else {
-    // bottom-left: hp + fuel
-    const bx = 20,
-      by = H - 72;
-    const lowPulse = me.alive && me.hp <= 25 && (t * 4) % 1 < 0.5;
-    panel(bx - 12, by - 20, 274, 78, lowPulse ? 'rgba(231,76,60,0.75)' : 'rgba(159,176,195,0.22)');
-    label('HEALTH', bx, by - 5);
-    bar(
-      bx,
-      by,
-      250,
-      15,
-      Math.max(0, me.hp) / MAX_HP,
-      me.hp > 50 ? '#5ee06a' : me.hp > 25 ? '#f1c40f' : '#e74c3c',
-      Math.ceil(Math.max(0, me.hp)),
-      Math.max(0, me.hpTrail) / MAX_HP,
-    );
-    const stunned = t < me.stunUntil;
-    label(stunned ? 'JET FUEL · JAMMED' : 'JET FUEL', bx, by + 31);
-    ctx.textAlign = 'right';
-    ctx.font = 'bold 10px system-ui';
-    ctx.fillStyle = '#9fb0c3';
-    ctx.fillText(`${Math.round(me.fuel)}%`, bx + 250, by + 31);
-    bar(bx, by + 35, 250, 10, me.fuel / FUEL_MAX, stunned ? '#5fd0ff' : me.fuel < 20 ? '#e67e22' : '#4fb3ff');
-
-    // bottom-right: weapons + grenades
-    if (s) {
-      const Wd = WEAPONS[s.id];
-      const rx = W - 304;
-      panel(rx - 12, H - 124, 304, 114);
-      ctx.textAlign = 'left';
-      ctx.font = 'bold 15px system-ui';
-      ctx.fillStyle = '#ffd166';
-      ctx.fillText(Wd.name.toUpperCase(), rx, H - 100);
-      ctx.font = 'bold 34px system-ui';
-      ctx.fillStyle = s.mag === 0 ? '#e74c3c' : s.mag <= Wd.mag * 0.25 ? '#ffb03a' : '#fff';
-      ctx.fillText(String(s.mag), rx, H - 62);
-      const mw = ctx.measureText(String(s.mag)).width;
-      ctx.font = '18px system-ui';
-      ctx.fillStyle = '#9fb0c3';
-      ctx.fillText(' / ' + (s.reserve < 0 ? '∞' : s.reserve), rx + mw, H - 62);
-      if (s.mag === 0 && !me.reloadEnd && me.alive && (t * 3) % 1 < 0.6) {
-        ctx.font = 'bold 12px system-ui';
-        ctx.fillStyle = '#ff6b5b';
-        ctx.fillText(s.reserve === 0 ? 'NO AMMO' : `RELOAD [${key('reload', '⟳')}]`, rx + 104, H - 64);
-      } else {
-        ctx.save();
-        ctx.translate(rx + 228, H - 72);
-        ctx.scale(0.85, 0.85);
-        ctx.translate(-((Wd.len || 20) * 0.55 + 6), 0);
-        R.drawGun(ctx, s.id, t);
-        ctx.restore();
-      }
-      ctx.textAlign = 'right';
-      ctx.font = '11px system-ui';
-      ctx.fillStyle = '#9fb0c3';
-      if (o) ctx.fillText(`${key('swap')}: ${WEAPONS[o.id].name}`, W - 20, H - 100);
-      let gx = rx;
-      ctx.textAlign = 'left';
-      ctx.font = 'bold 11px system-ui';
-      for (const ty of NADE_TYPES) {
-        const Gd = GRENADES[ty],
-          sel = ty === me.nadeSel,
-          n = me.nades[ty] || 0;
-        ctx.fillStyle = sel ? 'rgba(255,176,58,0.22)' : 'rgba(0,0,0,0.3)';
-        ctx.beginPath();
-        ctx.roundRect(gx - 2, H - 40, 86, 24, 6);
-        ctx.fill();
-        if (sel) {
-          ctx.strokeStyle = '#ffb03a';
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-        }
-        ctx.globalAlpha = n ? 1 : 0.35;
-        ctx.fillStyle = Gd.color;
-        ctx.beginPath();
-        ctx.arc(gx + 10, H - 28, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = Gd.light;
-        ctx.fillRect(gx + 9, H - 37, 3, 3);
-        ctx.fillStyle = '#fff';
-        ctx.fillText(`${Gd.name} ×${n}`, gx + 20, H - 24);
-        ctx.globalAlpha = 1;
-        gx += 92;
-      }
-      ctx.textAlign = 'right';
-      ctx.font = '10.5px system-ui';
-      ctx.fillStyle = '#9fb0c3';
-      ctx.fillText(`${key('grenade')} throw · ${key('nade')} switch`, W - 20, H - 46);
-    }
+    drawVitals(me, t, H);
+    if (s) drawWeaponPlate(me, s, o, t, W, H, key);
   }
 
   // top-center: timer + scores
-  // after a match the clock counts down to the next one (it used to freeze on the last match time)
-  const tShow = G.state === 'ended' ? Math.max(0, Math.ceil(G.endAt - G.t)) : G.timeLeft;
+  const tShow = G.timeLeft;
   const mm = Math.floor(tShow / 60),
     ss = String(Math.floor(tShow % 60)).padStart(2, '0');
   const sorted = [...G.roster.values()].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
   ctx.textAlign = 'center';
-  if (compact) drawCompactTimer(W, mm, ss, sorted);
-  else if (G.mode === 'tdm') {
-    panel(W / 2 - 175, 10, 350, 58);
-    const myTeam = teamOf(G.id);
-    for (let tm = 0; tm < 2; tm++) {
-      const x = W / 2 + (tm === 0 ? -112 : 112);
-      ctx.font = '900 26px system-ui';
-      ctx.fillStyle = TEAM_COL[tm];
-      ctx.fillText(String(G.ts[tm]), x, 45);
-      ctx.font = 'bold 10px system-ui';
-      ctx.fillText(TEAM_NAMES[tm] + (tm === myTeam ? ' (YOU)' : ''), x, 60);
-      const k = Math.min(1, G.ts[tm] / G.killLimit);
-      ctx.fillStyle = 'rgba(255,255,255,0.12)';
-      ctx.beginPath();
-      ctx.roundRect(x - 50, 16, 100, 5, 2.5);
-      ctx.fill();
-      ctx.fillStyle = TEAM_COL[tm];
-      ctx.beginPath();
-      ctx.roundRect(tm === 0 ? x + 50 - 100 * k : x - 50, 16, 100 * k, 5, 2.5);
-      ctx.fill();
-    }
-    ctx.font = 'bold 22px system-ui';
-    ctx.fillStyle = timerColor();
-    ctx.fillText(`${mm}:${ss}`, W / 2, 41);
-    ctx.font = '11px system-ui';
-    ctx.fillStyle = '#9fb0c3';
-    ctx.fillText(`to ${G.killLimit}`, W / 2, 58);
-  } else {
-    const myR = G.roster.get(G.id);
-    panel(W / 2 - 142, 10, 284, 54);
-    ctx.font = 'bold 22px system-ui';
-    ctx.fillStyle = timerColor();
-    ctx.fillText(`${mm}:${ss}`, W / 2, 37);
-    const rank = sorted.findIndex((p) => p.id === G.id) + 1;
-    const rankCol = rank === 1 ? '#ffd23f' : rank === 2 ? '#d6dde6' : rank === 3 ? '#e08b4f' : '#9fb0c3';
-    ctx.font = 'bold 12px system-ui';
-    ctx.fillStyle = rankCol;
-    ctx.fillText(
-      `#${rank}/${sorted.length} · ${myR?.kills ?? 0} kills · Leader ${sorted[0]?.kills ?? 0}/${G.killLimit}`,
-      W / 2,
-      55,
-    );
-  }
+  if (ended) {
+    /* the scoreboard shows the next-match countdown */
+  } else if (compact) drawCompactTimer(W, mm, ss, sorted);
+  else if (G.mode === 'tdm') drawTeamTimer(W, mm, ss);
+  else drawFfaTimer(W, mm, ss, sorted);
 
   ctx.textAlign = 'left';
-  ctx.font = '11px system-ui';
-  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.font = `600 ${compact ? 11 : 12}px ${FU}`;
+  ctx.fillStyle = 'rgba(238,232,220,0.5)';
   // touch: tucked under the status panel, since the bottom corners belong to the thumbsticks
-  if (compact) ctx.font = '10px system-ui';
-  ctx.fillText(
-    `Room ${G.room} · ${G.ping}ms · ${pad ? '🎮' : compact ? '📱' : '⌨️'}`,
-    compact ? 10 : 12,
-    compact ? statusBottom + 14 : H - 6,
-  );
+  if (!ended)
+    ctx.fillText(
+      `Room ${G.room}   ${G.ping} ms   ${pad ? '🎮' : compact ? '📱' : '⌨️'}`,
+      compact ? 10 : 12,
+      compact ? statusBottom + 14 : H - 4,
+    );
   if (settings.fps) {
     const P = G.perf;
     panel(W - 210, 74, 200, 74);
@@ -2607,13 +2524,305 @@ function drawHUD(inp, chx, chy, scale, cx, cy) {
     ctx.fillText(`chunks ${G.world.chunks.size} · players ${G.roster.size}`, W - 200, 140);
   }
 
-  // killfeed
+  if (!ended) drawKillFeed(t, W, compact);
+
+  // chat
+  ctx.textAlign = 'left';
+  ctx.font = `600 14px ${FU}`;
+  let cyy = compact ? Math.max(H * 0.52, statusBottom + 30 + 2 * 21) : H - 116, // touch: 3 lines, below the status panel
+    shown = 0;
+  for (let i = G.chat.length - 1; i >= 0; i--) {
+    if (compact && shown >= 3) break;
+    const c = G.chat[i];
+    if (t - c.t > 10 && !G.chatOpen) continue;
+    const who = c.id ? c.name + ': ' : '';
+    ctx.fillStyle = 'rgba(8,11,16,0.55)';
+    ctx.fillRect(14, cyy - 15, ctx.measureText(who + c.m).width + 14, 21);
+    ctx.fillStyle = c.color;
+    ctx.fillRect(14, cyy - 15, 2, 21);
+    ctx.fillText(who, 21, cyy);
+    ctx.fillStyle = HUD.paint;
+    ctx.fillText(c.m, 21 + ctx.measureText(who).width, cyy);
+    cyy -= 23;
+    shown++;
+  }
+
+  const deathCard = !me.alive && G.state === 'playing' && G.id;
+  if (!ended) drawBanners(t, W, H, compact, deathCard ? H / 2 - DEATH_UP * deathK(H) : 0);
+
+  // pickup prompt
+  if (me.alive && !ended) {
+    const near = nearPickup();
+    if (near && me.slots[0]) {
+      const nw = WEAPONS[near.weapon];
+      const diff = near.weapon !== me.slots[0].id;
+      const needAmmo =
+        !diff && (me.slots[0].mag < nw.mag || (nw.reserve !== Infinity && me.slots[0].reserve < nw.reserve));
+      if (diff || needAmmo)
+        drawPrompt(W / 2, H - 150, key('pickup', '✋'), `${diff ? 'Swap for' : 'Refill'} ${nw.name}`);
+    }
+  }
+
+  if (deathCard) drawDeathCard(me, t, W, H, compact);
+
+  if (input.needsLockClick && !G.paused) {
+    ctx.textAlign = 'center';
+    ctx.font = `700 16px ${FU}`;
+    const msg = 'Click to take control of the mouse';
+    const tw = ctx.measureText(msg).width;
+    panel(W / 2 - tw / 2 - 16, H * 0.64 - 22, tw + 32, 34, 'rgba(255,182,39,0.5)');
+    ctx.fillStyle = HUD.soft;
+    ctx.fillText(msg, W / 2, H * 0.64);
+  }
+  if (inp.score || ended) drawScoreboard();
+}
+
+function drawCrosshair(me, t, chx, chy) {
+  const W0 = curW();
+  const spread = (W0 ? 6 + W0.spread * 60 : 8) + me.recoil * 1.4;
+  const marked = G.hitMark > 0 || G.killMark > 0;
+  ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  for (const [dx, dy] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ]) {
+    ctx.moveTo(chx + dx * spread, chy + dy * spread);
+    ctx.lineTo(chx + dx * (spread + 7), chy + dy * (spread + 7));
+  }
+  ctx.stroke();
+  ctx.strokeStyle = marked
+    ? G.killMark > 0
+      ? '#ff3b2f'
+      : G.hitHead
+        ? '#ffd23f'
+        : '#ff4d4d'
+    : 'rgba(255,255,255,0.95)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  // hit marker: pops out and settles; a kill draws it bigger, red, with a ring
+  if (marked) {
+    const kill = G.killMark > 0;
+    const k = kill ? G.killMark / 0.4 : G.hitMark / 0.18;
+    const r0 = (kill ? 6 : 4) + k * 2,
+      r1 = (kill ? 15 : 10) * (1 + k * 0.45);
+    ctx.beginPath();
+    for (const [dx, dy] of [
+      [1, 1],
+      [-1, 1],
+      [1, -1],
+      [-1, -1],
+    ]) {
+      ctx.moveTo(chx + dx * r0, chy + dy * r0);
+      ctx.lineTo(chx + dx * r1, chy + dy * r1);
+    }
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+    ctx.lineWidth = kill ? 5.5 : 4;
+    ctx.stroke();
+    ctx.strokeStyle = kill ? '#ff3b2f' : G.hitHead ? '#ffd23f' : '#fff';
+    ctx.lineWidth = kill ? 3 : 2;
+    ctx.stroke();
+    if (kill) {
+      ctx.globalAlpha = k;
+      ctx.strokeStyle = '#ff3b2f';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(chx, chy, 18 + (1 - k) * 18, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+  }
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(chx - 1, chy - 1, 2, 2);
+  if (me.jetting || me.fuel < 45 || t < me.stunUntil) {
+    const fk = Math.max(0, Math.min(1, me.fuel / FUEL_MAX));
+    const a0 = -0.45,
+      span = 0.9;
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(chx, chy, 24, a0, a0 + span);
+    ctx.stroke();
+    ctx.strokeStyle = t < me.stunUntil ? '#5fd0ff' : me.fuel < 20 ? HUD.thrust : HUD.fuel;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(chx, chy, 24, a0 + span * (1 - fk), a0 + span);
+    ctx.stroke();
+  }
+  if (me.reloadEnd) {
+    const k = 1 - (me.reloadEnd - t) / WEAPONS[me.slots[me.cur].id].reload;
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(chx, chy, 20, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * k);
+    ctx.stroke();
+    ctx.strokeStyle = HUD.amber;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  }
+}
+
+// bottom-left: health + jet fuel
+function drawVitals(me, t, H) {
+  const px = 8,
+    pw = 284,
+    ph = 80,
+    py = H - 20 - ph;
+  const hp = Math.max(0, me.hp);
+  const lowPulse = me.alive && me.hp <= 25 && (t * 4) % 1 < 0.5;
+  panel(px, py, pw, ph, lowPulse ? 'rgba(255,75,62,0.85)' : undefined, HUD.hp(hp));
+  ctx.textAlign = 'left';
+  ctx.font = `800 46px ${FD}`;
+  ctx.fillStyle = hp > 50 ? HUD.paint : HUD.hp(hp);
+  ctx.fillText(String(Math.ceil(hp)), px + 16, py + 58);
+  const bx = px + 80,
+    bw = pw - 80 - 14;
+  label('Health', bx, py + 22);
+  bar(bx, py + 28, bw, 14, hp / MAX_HP, HUD.hp(hp), undefined, Math.max(0, me.hpTrail) / MAX_HP);
+  const stunned = t < me.stunUntil;
+  label(stunned ? 'Jet fuel: jammed' : 'Jet fuel', bx, py + 60);
   ctx.textAlign = 'right';
-  ctx.font = 'bold 13px system-ui';
-  let ky = settings.fps ? 172 : compact ? 76 : 30;
+  ctx.fillText(`${Math.round(me.fuel)}%`, bx + bw, py + 60);
+  segBar(bx, py + 65, bw, 7, me.fuel / FUEL_MAX, stunned ? '#5fd0ff' : me.fuel < 20 ? HUD.thrust : HUD.fuel);
+}
+
+// bottom-right: weapon, ammo and grenades
+function drawWeaponPlate(me, s, o, t, W, H, key) {
+  const Wd = WEAPONS[s.id];
+  const rx = W - 304;
+  panel(rx - 12, H - 126, 308, 112, undefined, HUD.amber);
+  ctx.textAlign = 'left';
+  ctx.font = `700 17px ${FU}`;
+  ctx.fillStyle = HUD.amber;
+  ctx.fillText(Wd.name, rx, H - 102);
+  // magazine count: bumps on every shot, shivers when empty
+  const pop = G.ammoPop,
+    empty = s.mag === 0;
+  ctx.font = `800 50px ${FD}`;
+  const magTxt = String(s.mag),
+    mw = ctx.measureText(magTxt).width;
+  ctx.save();
+  ctx.translate(rx + (empty && me.alive ? Math.sin(t * 55) * 1.5 : 0), H - 56);
+  ctx.scale(1 + pop * 0.12, 1 + pop * 0.12);
+  ctx.fillStyle = empty ? HUD.red : s.mag <= Wd.mag * 0.25 ? HUD.amber : HUD.paint;
+  ctx.fillText(magTxt, 0, 0);
+  ctx.restore();
+  ctx.font = `700 24px ${FD}`;
+  ctx.fillStyle = HUD.muted;
+  ctx.fillText(' / ' + (s.reserve < 0 ? '∞' : s.reserve), rx + mw, H - 57);
+  if (empty && !me.reloadEnd && me.alive && (t * 3) % 1 < 0.6) {
+    ctx.font = `700 15px ${FU}`;
+    ctx.fillStyle = '#ff6b5b';
+    ctx.fillText(s.reserve === 0 ? 'No ammo' : `Reload [${key('reload', '⟳')}]`, rx + 110, H - 62);
+  } else {
+    ctx.save();
+    ctx.translate(rx + 228, H - 72);
+    ctx.scale(0.85, 0.85);
+    ctx.translate(-((Wd.len || 20) * 0.55 + 6), 0);
+    R.drawGun(ctx, s.id, t);
+    ctx.restore();
+  }
+  ctx.textAlign = 'right';
+  ctx.font = `600 13px ${FU}`;
+  ctx.fillStyle = HUD.muted;
+  if (o) ctx.fillText(`${key('swap')}: ${WEAPONS[o.id].name}`, W - 22, H - 102);
+  let gx = rx;
+  ctx.textAlign = 'left';
+  ctx.font = `700 13px ${FU}`;
+  for (const ty of NADE_TYPES) {
+    const Gd = GRENADES[ty],
+      sel = ty === me.nadeSel,
+      n = me.nades[ty] || 0;
+    slant(gx - 2, H - 42, 90, 24, 6);
+    ctx.fillStyle = sel ? 'rgba(255,182,39,0.2)' : 'rgba(0,0,0,0.35)';
+    ctx.fill();
+    if (sel) {
+      ctx.strokeStyle = HUD.amber;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+    ctx.globalAlpha = n ? 1 : 0.35;
+    ctx.fillStyle = Gd.color;
+    ctx.beginPath();
+    ctx.arc(gx + 13, H - 30, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = Gd.light;
+    ctx.fillRect(gx + 12, H - 39, 3, 3);
+    ctx.fillStyle = HUD.paint;
+    ctx.fillText(`${Gd.name} ×${n}`, gx + 24, H - 25);
+    ctx.globalAlpha = 1;
+    gx += 94;
+  }
+  ctx.textAlign = 'right';
+  ctx.font = `600 12px ${FU}`;
+  ctx.fillStyle = HUD.dim;
+  ctx.fillText(`${key('grenade')} throw    ${key('nade')} switch`, W - 22, H - 48);
+}
+
+function drawFfaTimer(W, mm, ss, sorted) {
+  const myR = G.roster.get(G.id);
+  const x0 = W / 2 - 150;
+  panel(x0, 10, 300, 60);
+  const rank = sorted.findIndex((p) => p.id === G.id) + 1;
+  const rankCol = rank === 1 ? '#ffd23f' : rank === 2 ? '#d6dde6' : rank === 3 ? '#e08b4f' : HUD.paint;
+  ctx.textAlign = 'center';
+  ctx.font = `800 36px ${FD}`;
+  ctx.fillStyle = timerColor();
+  ctx.fillText(`${mm}:${ss}`, W / 2, 45);
+  ctx.font = `800 28px ${FD}`;
+  ctx.fillStyle = rankCol;
+  ctx.fillText(`#${rank}`, W / 2 - 104, 42);
+  ctx.fillStyle = HUD.paint;
+  ctx.fillText(String(myR?.kills ?? 0), W / 2 + 104, 42);
+  ctx.font = `600 12px ${FU}`;
+  ctx.fillStyle = HUD.muted;
+  ctx.fillText(`of ${sorted.length}`, W / 2 - 104, 58);
+  ctx.fillText((myR?.kills ?? 0) === 1 ? 'kill' : 'kills', W / 2 + 104, 58);
+  ctx.fillText(`Leader ${sorted[0]?.kills ?? 0} / ${G.killLimit}`, W / 2, 60);
+  // race to the score limit: the leader's bar, with a tick for you
+  const k = Math.min(1, (sorted[0]?.kills ?? 0) / G.killLimit),
+    mk = Math.min(1, (myR?.kills ?? 0) / G.killLimit);
+  ctx.fillStyle = 'rgba(255,255,255,0.1)';
+  ctx.fillRect(x0 + 14, 65, 272, 2);
+  ctx.fillStyle = HUD.amber;
+  ctx.fillRect(x0 + 14, 65, 272 * k, 2);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(x0 + 13 + 272 * mk, 63, 2, 6);
+}
+function drawTeamTimer(W, mm, ss) {
+  panel(W / 2 - 180, 10, 360, 60);
+  const myTeam = teamOf(G.id);
+  ctx.textAlign = 'center';
+  for (let tm = 0; tm < 2; tm++) {
+    const x = W / 2 + (tm === 0 ? -115 : 115);
+    ctx.font = `800 34px ${FD}`;
+    ctx.fillStyle = TEAM_COL[tm];
+    ctx.fillText(String(G.ts[tm]), x, 47);
+    ctx.font = `700 12px ${FU}`;
+    ctx.fillText(TEAM_NAMES[tm] + (tm === myTeam ? ' (you)' : ''), x, 62);
+    const k = Math.min(1, G.ts[tm] / G.killLimit);
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.fillRect(x - 50, 17, 100, 4);
+    ctx.fillStyle = TEAM_COL[tm];
+    ctx.fillRect(tm === 0 ? x + 50 - 100 * k : x - 50, 17, 100 * k, 4);
+  }
+  ctx.font = `800 32px ${FD}`;
+  ctx.fillStyle = timerColor();
+  ctx.fillText(`${mm}:${ss}`, W / 2, 44);
+  ctx.font = `600 12px ${FU}`;
+  ctx.fillStyle = HUD.muted;
+  ctx.fillText(`First to ${G.killLimit}`, W / 2, 61);
+}
+
+function drawKillFeed(t, W, compact) {
+  ctx.textAlign = 'right';
+  ctx.font = `700 ${compact ? 13 : 14}px ${FU}`;
+  let ky = settings.fps ? 172 : compact ? 76 : 32;
   // touch: short entries, to the left of the button column
   const feedRight = compact ? W - touch.buttonColumnWidth - 8 : W;
-  if (compact) ctx.font = 'bold 12px system-ui';
   const feed = G.feed.filter((f) => t - f.t <= 6);
   for (const f of compact ? feed.slice(-2) : feed) {
     const wn = CAUSE_NAMES[f.w] || WEAPONS[f.w]?.name || f.w;
@@ -2631,129 +2840,216 @@ function drawHUD(inp, chx, chy, scale, cx, cy) {
       : f.k && f.k !== f.v
         ? [
             [nameOf(f.k), colorOf(f.k)],
-            [`  [${wn}${f.h ? ' ✦' : ''}]  `, '#cfd6df'],
+            [`  ${wn}${f.h ? ' ✦' : ''}  `, HUD.muted],
             [nameOf(f.v), colorOf(f.v)],
           ]
         : [
             [nameOf(f.v), colorOf(f.v)],
-            [`  [${wn}]`, '#cfd6df'],
+            [`  ${wn}`, HUD.muted],
           ];
     const total = parts.reduce((a, p) => a + ctx.measureText(p[0]).width, 0);
-    const rx = feedRight - 26 - total,
-      ry = ky - 15,
-      rw = total + 14,
-      rh = 22;
-    ctx.fillStyle = f.k === G.id || f.v === G.id ? 'rgba(255,176,58,0.22)' : 'rgba(10,14,22,0.62)';
-    ctx.beginPath();
-    ctx.roundRect(rx, ry, rw, rh, 6);
+    // entries slide in from the right edge
+    const inK = Math.min(1, (t - f.t) / 0.18),
+      slideX = (1 - inK) ** 2 * 40;
+    const rx = feedRight - 28 - total + slideX,
+      ry = ky - 16,
+      rw = total + 18,
+      rh = 23;
+    ctx.globalAlpha = Math.min(1, inK * 2, (6 - (t - f.t)) * 2);
+    const mine = f.k === G.id || f.v === G.id;
+    slant(rx, ry, rw, rh, 6);
+    ctx.fillStyle = mine ? 'rgba(255,182,39,0.24)' : 'rgba(8,11,16,0.66)';
     ctx.fill();
+    if (mine) {
+      ctx.strokeStyle = 'rgba(255,182,39,0.6)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    slant(rx, ry, 9, rh, 6);
     ctx.fillStyle = f.k ? colorOf(f.k) : '#ff6b5b';
-    ctx.beginPath();
-    ctx.roundRect(rx, ry, 3, rh, 2);
     ctx.fill();
-    let x = feedRight - 18;
+    let x = feedRight - 18 + slideX;
     for (let i = parts.length - 1; i >= 0; i--) {
       ctx.fillStyle = parts[i][1];
       ctx.fillText(parts[i][0], x, ky);
       x -= ctx.measureText(parts[i][0]).width;
     }
-    ky += 26;
+    ctx.globalAlpha = 1;
+    ky += 27;
   }
+}
 
-  // chat
-  ctx.textAlign = 'left';
-  ctx.font = '13px system-ui';
-  let cyy = compact ? Math.max(H * 0.52, statusBottom + 30 + 2 * 21) : H - 110, // touch: 3 lines, below the status panel
-    shown = 0;
-  for (let i = G.chat.length - 1; i >= 0; i--) {
-    if (compact && shown >= 3) break;
-    const c = G.chat[i];
-    if (t - c.t > 10 && !G.chatOpen) continue;
-    const who = c.id ? c.name + ': ' : '';
-    ctx.fillStyle = 'rgba(0,0,0,0.4)';
-    ctx.fillRect(16, cyy - 14, ctx.measureText(who + c.m).width + 10, 19);
-    ctx.fillStyle = c.color;
-    ctx.fillText(who, 21, cyy);
-    ctx.fillStyle = '#eee';
-    ctx.fillText(c.m, 21 + ctx.measureText(who).width, cyy);
-    cyy -= 21;
-    shown++;
-  }
-
-  // banners
+// banners slam in (oversized, white-hot), hold, then lift away
+// sized by the screen's width and height, so landscape phones don't get wall-sized banners
+const bannerSize = (b, W) =>
+  Math.round(
+    (b.size === 'big' ? 60 : b.size === 'small' ? 24 : 36) * Math.max(0.55, Math.min(1, W / 760, innerHeight / 620)),
+  );
+const bannerStep = (b, fs) => fs * (b.size === 'big' ? 1.25 : 1.1) + 6;
+function drawBanners(t, W, H, compact, above = 0) {
   ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
   let bny = H * (compact ? 0.42 : 0.28); // touch: below the kill feed
+  // while the death card is up, stack the banners so they end just above it
+  if (above) {
+    let total = 0;
+    for (const b of G.banners) if (t - b.t <= b.dur) total += bannerStep(b, bannerSize(b, W));
+    const fs0 = G.banners.find((b) => t - b.t <= b.dur);
+    bny = Math.min(bny, above - 14 - total + (fs0 ? bannerSize(fs0, W) / 2 : 0));
+  }
   for (const b of G.banners) {
     const age = t - b.t;
     if (age > b.dur) continue;
-    ctx.globalAlpha = Math.min(1, (b.dur - age) * 3) * Math.min(1, age * 8);
-    const fs = Math.round(
-      (b.size === 'big' ? 40 : b.size === 'small' ? 16 : 24) * Math.max(0.62, Math.min(1, W / 760)),
-    );
-    ctx.font = `900 italic ${fs}px system-ui`;
-    ctx.fillStyle = '#000';
-    ctx.fillText(b.text, W / 2 + 2, bny + 2);
+    const big = b.size === 'big';
+    const fs = bannerSize(b, W);
+    const inK = Math.min(1, age / 0.16),
+      out = Math.max(0, 1 - (b.dur - age) / 0.25);
+    const sc = 1 + (1 - inK) ** 2 * (big ? 0.9 : 0.45);
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, age * 12) * (1 - out);
+    ctx.translate(W / 2, bny - out * 14);
+    ctx.scale(sc, sc);
+    ctx.transform(1, 0, -0.16, 1, 0, 0); // lean forward like the logo
+    ctx.font = `900 ${fs}px ${FD}`;
+    const tw = ctx.measureText(b.text).width;
+    if (big) {
+      ctx.fillStyle = 'rgba(8,11,16,0.62)';
+      ctx.fillRect(-tw / 2 - 26, -fs * 0.52, tw + 52, fs * 1.04);
+      ctx.fillStyle = b.color;
+      ctx.fillRect(-tw / 2 - 26, fs * 0.52 - 3, tw + 52, 3);
+    }
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(3, fs * 0.1);
+    ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+    ctx.strokeText(b.text, 0, 0);
     ctx.fillStyle = b.color;
-    ctx.fillText(b.text, W / 2, bny);
-    bny += fs + 10;
+    ctx.fillText(b.text, 0, 0);
+    if (inK < 1) {
+      ctx.globalAlpha *= 1 - inK;
+      ctx.fillStyle = '#fff';
+      ctx.fillText(b.text, 0, 0);
+    }
+    ctx.restore();
+    bny += bannerStep(b, fs);
   }
+  ctx.textBaseline = 'alphabetic';
+}
+
+// "[E] Swap for Ripper": the key drawn as a keycap
+function drawPrompt(cx, y, k, text) {
+  ctx.font = `700 15px ${FU}`;
+  const kw = Math.max(22, ctx.measureText(k).width + 12);
+  ctx.font = `700 17px ${FU}`;
+  const tw = ctx.measureText(text).width;
+  const w = kw + 10 + tw + 28,
+    x = cx - w / 2;
+  panel(x, y - 22, w, 34, 'rgba(255,182,39,0.45)');
+  ctx.fillStyle = HUD.paint;
+  ctx.beginPath();
+  ctx.roundRect(x + 14, y - 16, kw, 22, 3);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.fillRect(x + 14, y + 4, kw, 2);
+  ctx.textAlign = 'center';
+  ctx.font = `700 15px ${FU}`;
+  ctx.fillStyle = '#1a1410';
+  ctx.fillText(k, x + 14 + kw / 2, y);
+  ctx.textAlign = 'left';
+  ctx.font = `700 17px ${FU}`;
+  ctx.fillStyle = HUD.soft;
+  ctx.fillText(text, x + 14 + kw + 10, y + 1);
+  ctx.textAlign = 'center';
+}
+
+const DEATH_UP = 56; // the death card's top edge above the screen's middle, before scaling
+const deathK = (H) => Math.max(0.7, Math.min(1, H / 560)); // short (landscape phone) screens get a smaller card
+// while dead: a dark band naming who got you and with what, and a respawn bar
+function drawDeathCard(me, t, W, H, compact) {
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.fillRect(-safe.l, -safe.t, innerWidth, innerHeight);
+  const byOther = me.killer && me.killer !== G.id;
+  const kc = byOther ? colorOf(me.killer) : me.deathAt ? HUD.red : HUD.amber;
+  const head = byOther ? 'Downed by' : me.deathAt ? 'You went down' : 'Spawning';
+  const name = byOther ? nameOf(me.killer) : me.deathAt ? 'Wasted' : 'Get ready';
+  const cause = me.deathAt && me.killW ? CAUSE_NAMES[me.killW] || WEAPONS[me.killW]?.name || '' : '';
+  const inK = Math.min(1, (t - (me.deathAt || 0)) / 0.25);
+  // drawn around the screen centre in card units (scaled by dk)
+  const dk = deathK(H),
+    hw = W / 2 / dk,
+    bandH = 124,
+    y0 = -DEATH_UP;
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.scale(dk, dk);
+  const g = ctx.createLinearGradient(-hw, 0, hw, 0);
+  g.addColorStop(0, 'rgba(8,11,16,0)');
+  g.addColorStop(0.22, 'rgba(8,11,16,0.86)');
+  g.addColorStop(0.78, 'rgba(8,11,16,0.86)');
+  g.addColorStop(1, 'rgba(8,11,16,0)');
+  ctx.globalAlpha = inK;
+  ctx.fillStyle = g;
+  ctx.fillRect(-hw, y0, hw * 2, bandH);
+  const g2 = ctx.createLinearGradient(-hw, 0, hw, 0);
+  g2.addColorStop(0.15, rgbaHex(kc, 0));
+  g2.addColorStop(0.5, rgbaHex(kc, 0.9));
+  g2.addColorStop(0.85, rgbaHex(kc, 0));
+  ctx.fillStyle = g2;
+  ctx.fillRect(-hw, y0, hw * 2, 2);
+  ctx.fillRect(-hw, y0 + bandH - 2, hw * 2, 2);
+  ctx.textAlign = 'center';
+  ctx.font = `600 16px ${FU}`;
+  ctx.fillStyle = HUD.muted;
+  ctx.fillText(head, 0, y0 + 28);
+  // touch: keep it between the minimap side and the button column
+  const room = (compact ? W - 2 * (touch.buttonColumnWidth + 16) : W - 40) / dk;
+  let fs = Math.round(54 * Math.max(0.6, Math.min(1, W / 760)));
+  ctx.font = `900 ${fs}px ${FD}`;
+  const tw = ctx.measureText(name).width;
+  if (tw > room) {
+    fs = Math.max(18, Math.floor((fs * room) / tw));
+    ctx.font = `900 ${fs}px ${FD}`;
+  }
+  ctx.save();
+  ctx.translate(0, y0 + 74);
+  const sc = 1 + (1 - inK) ** 2 * 0.4;
+  ctx.scale(sc, sc);
+  ctx.transform(1, 0, -0.14, 1, 0, 0);
+  ctx.fillStyle = kc;
+  ctx.fillText(name, 0, 0);
+  ctx.restore();
+  if (me.deathAt) {
+    if (cause) {
+      ctx.font = `600 15px ${FU}`;
+      ctx.fillStyle = HUD.paint;
+      ctx.fillText(`${cause}${me.killH ? ', headshot' : ''}`, 0, y0 + 96);
+    }
+    const left = Math.max(0, 3 - (t - me.deathAt)),
+      bw = Math.min(260, room - 80),
+      bx = -bw / 2,
+      byy = y0 + 106;
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.fillRect(bx, byy, bw, 4);
+    ctx.fillStyle = HUD.amber;
+    ctx.fillRect(bx, byy, bw * (1 - left / 3), 4);
+    ctx.textAlign = 'left';
+    ctx.font = `700 13px ${FU}`;
+    ctx.fillStyle = HUD.soft;
+    ctx.fillText(`${left.toFixed(1)}s`, bx + bw + 10, byy + 6);
+  }
+  ctx.restore();
   ctx.globalAlpha = 1;
-
-  // pickup prompt
-  if (me.alive) {
-    const near = nearPickup();
-    if (near && me.slots[0]) {
-      const nw = WEAPONS[near.weapon];
-      const diff = near.weapon !== me.slots[0].id;
-      const needAmmo =
-        !diff && (me.slots[0].mag < nw.mag || (nw.reserve !== Infinity && me.slots[0].reserve < nw.reserve));
-      if (diff || needAmmo) {
-        ctx.font = 'bold 15px system-ui';
-        const txt = `[${key('pickup', '✋')}] ${diff ? 'Swap for' : 'Refill'} ${nw.name}`;
-        const tw = ctx.measureText(txt).width;
-        ctx.fillStyle = 'rgba(0,0,0,0.6)';
-        ctx.fillRect(W / 2 - tw / 2 - 10, H - 160, tw + 20, 28);
-        ctx.fillStyle = '#ffd166';
-        ctx.fillText(txt, W / 2, H - 141);
-      }
-    }
+}
+const hexA = new Map();
+function rgbaHex(hex, a) {
+  const key = hex + a;
+  let v = hexA.get(key);
+  if (!v) {
+    const n = parseInt(hex.slice(1).padEnd(6, '0').slice(0, 6), 16);
+    v = `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+    if (hexA.size > 200) hexA.clear();
+    hexA.set(key, v);
   }
-
-  if (!me.alive && G.state === 'playing' && G.id) {
-    ctx.fillStyle = 'rgba(0,0,0,0.3)';
-    ctx.fillRect(-safe.l, -safe.t, innerWidth, innerHeight);
-    const msg =
-      me.killer && me.killer !== G.id
-        ? `KILLED BY ${nameOf(me.killer).toUpperCase()}`
-        : me.deathAt
-          ? 'YOU DIED'
-          : 'GET READY';
-    // touch: keep it between the minimap side and the button column
-    const room = compact ? W - 2 * (touch.buttonColumnWidth + 16) : W - 40;
-    let fs = Math.round(42 * Math.max(0.6, Math.min(1, W / 760)));
-    ctx.font = `900 italic ${fs}px system-ui`;
-    const tw = ctx.measureText(msg).width;
-    if (tw > room) {
-      fs = Math.max(18, Math.floor((fs * room) / tw));
-      ctx.font = `900 italic ${fs}px system-ui`;
-    }
-    ctx.fillStyle = '#ff6b5b';
-    ctx.fillText(msg, W / 2, H / 2 - 10);
-    const left = Math.max(0, 3 - (t - me.deathAt));
-    ctx.font = '18px system-ui';
-    ctx.fillStyle = '#fff';
-    ctx.fillText(me.deathAt ? `Respawning in ${left.toFixed(1)}s` : 'Spawning…', W / 2, H / 2 + 24);
-  }
-
-  if (input.needsLockClick && !G.paused) {
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 15px system-ui';
-    ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    ctx.fillRect(W / 2 - 150, H * 0.64 - 20, 300, 30);
-    ctx.fillStyle = '#ffd28a';
-    ctx.fillText('Click to take control of the mouse', W / 2, H * 0.64);
-  }
-  if (inp.score || G.state === 'ended') drawScoreboard();
+  return v;
 }
 
 function drawMinimap(cx, cy, scale, compact) {
@@ -2770,7 +3066,7 @@ function drawMinimap(cx, cy, scale, compact) {
   ctx.globalAlpha = 1;
   ctx.imageSmoothingEnabled = true;
   const k = s / TILE;
-  ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
   ctx.lineWidth = 1;
   const vw = G.viewW,
     vh = innerHeight / scale;
@@ -2789,9 +3085,12 @@ function drawMinimap(cx, cy, scale, compact) {
     }
   if (G.me.alive) {
     ctx.fillStyle = '#fff';
+    ctx.strokeStyle = HUD.amber;
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.arc(x + G.me.x * k, y + G.me.y * k, 3.4, 0, Math.PI * 2);
     ctx.fill();
+    ctx.stroke();
   }
   mmRight = x + w;
   return y + h + 6;
@@ -2819,7 +3118,7 @@ function nearPickup() {
 }
 
 // Touch HUD timer: slim, and shrunk further if it would touch the minimap or the top-right buttons.
-const timerColor = () => (G.state === 'ended' ? '#ffd166' : G.timeLeft < 30 ? '#ff6b5b' : '#fff');
+const timerColor = () => (G.state === 'ended' ? HUD.soft : G.timeLeft < 30 ? '#ff6b5b' : HUD.paint);
 
 function drawCompactTimer(W, mm, ss, sorted) {
   const tdm = G.mode === 'tdm',
@@ -2831,31 +3130,31 @@ function drawCompactTimer(W, mm, ss, sorted) {
   ctx.scale(k, k);
   panel(-half, 0, half * 2, 46);
   ctx.textAlign = 'center';
-  ctx.font = 'bold 19px system-ui';
+  ctx.font = `800 26px ${FD}`;
   ctx.fillStyle = timerColor();
-  ctx.fillText(`${mm}:${ss}`, 0, 24);
+  ctx.fillText(`${mm}:${ss}`, 0, 26);
   if (tdm) {
     const myTeam = teamOf(G.id);
     for (let tm = 0; tm < 2; tm++) {
       const x = tm === 0 ? -66 : 66;
-      ctx.font = '900 21px system-ui';
+      ctx.font = `800 28px ${FD}`;
       ctx.fillStyle = TEAM_COL[tm];
-      ctx.fillText(String(G.ts[tm]), x, 25);
-      ctx.font = 'bold 9px system-ui';
-      ctx.fillText(tm === myTeam ? 'YOU' : TEAM_NAMES[tm], x, 39);
+      ctx.fillText(String(G.ts[tm]), x, 27);
+      ctx.font = `700 10px ${FU}`;
+      ctx.fillText(tm === myTeam ? 'You' : TEAM_NAMES[tm], x, 40);
     }
-    ctx.font = '10px system-ui';
-    ctx.fillStyle = '#9fb0c3';
-    ctx.fillText(`to ${G.killLimit}`, 0, 39);
+    ctx.font = `600 11px ${FU}`;
+    ctx.fillStyle = HUD.muted;
+    ctx.fillText(`to ${G.killLimit}`, 0, 40);
   } else {
     const myR = G.roster.get(G.id),
       rank = sorted.findIndex((p) => p.id === G.id) + 1;
-    ctx.font = 'bold 10.5px system-ui';
-    ctx.fillStyle = rank === 1 ? '#ffd23f' : '#9fb0c3';
+    ctx.font = `700 11.5px ${FU}`;
+    ctx.fillStyle = rank === 1 ? '#ffd23f' : HUD.muted;
     ctx.fillText(
-      `#${rank}/${sorted.length} · ${myR?.kills ?? 0} kills · lead ${sorted[0]?.kills ?? 0}/${G.killLimit}`,
+      `#${rank} of ${sorted.length}   ${myR?.kills ?? 0} kills   lead ${sorted[0]?.kills ?? 0}/${G.killLimit}`,
       0,
-      39,
+      40,
     );
   }
   ctx.restore();
@@ -2866,59 +3165,67 @@ function drawCompactStatus(me, s, o, t, y) {
   const x = 14,
     w = 176;
   const lowPulse = me.alive && me.hp <= 25 && (t * 4) % 1 < 0.5;
-  panel(x - 6, y, w + 12, s ? 74 : 38, lowPulse ? 'rgba(231,76,60,0.75)' : 'rgba(159,176,195,0.22)');
+  panel(x - 6, y, w + 12, s ? 74 : 38, lowPulse ? 'rgba(255,75,62,0.85)' : undefined, HUD.hp(me.hp));
   bar(
     x,
     y + 8,
     w,
     12,
     Math.max(0, me.hp) / MAX_HP,
-    me.hp > 50 ? '#5ee06a' : me.hp > 25 ? '#f1c40f' : '#e74c3c',
+    HUD.hp(me.hp),
     Math.ceil(Math.max(0, me.hp)),
     Math.max(0, me.hpTrail) / MAX_HP,
   );
   const stunned = t < me.stunUntil;
-  bar(x, y + 24, w, 6, me.fuel / FUEL_MAX, stunned ? '#5fd0ff' : me.fuel < 20 ? '#e67e22' : '#4fb3ff');
+  segBar(x, y + 24, w, 6, me.fuel / FUEL_MAX, stunned ? '#5fd0ff' : me.fuel < 20 ? HUD.thrust : HUD.fuel, 12);
   if (!s) return y + 38;
   const Wd = WEAPONS[s.id];
   ctx.textAlign = 'left';
-  ctx.font = 'bold 11px system-ui';
-  ctx.fillStyle = '#ffd166';
-  ctx.fillText(Wd.name.toUpperCase(), x, y + 46);
+  ctx.font = `700 13px ${FU}`;
+  ctx.fillStyle = HUD.amber;
+  ctx.fillText(Wd.name, x, y + 47);
   ctx.textAlign = 'right';
-  ctx.font = 'bold 16px system-ui';
-  ctx.fillStyle = s.mag === 0 ? '#e74c3c' : s.mag <= Wd.mag * 0.25 ? '#ffb03a' : '#fff';
-  ctx.fillText(`${s.mag}`, x + w - 34, y + 47);
-  ctx.font = '11px system-ui';
-  ctx.fillStyle = '#9fb0c3';
-  ctx.fillText(`/ ${s.reserve < 0 ? '∞' : s.reserve}`, x + w, y + 47);
+  ctx.font = `800 22px ${FD}`;
+  ctx.fillStyle = s.mag === 0 ? HUD.red : s.mag <= Wd.mag * 0.25 ? HUD.amber : HUD.paint;
+  ctx.fillText(`${s.mag}`, x + w - 34, y + 49);
+  ctx.font = `600 12px ${FU}`;
+  ctx.fillStyle = HUD.muted;
+  ctx.fillText(`/ ${s.reserve < 0 ? '∞' : s.reserve}`, x + w, y + 48);
   ctx.textAlign = 'left';
-  ctx.font = '10.5px system-ui';
+  ctx.font = `600 12px ${FU}`;
   const Gd = GRENADES[me.nadeSel];
   let line = `${Gd.name} ×${me.nades[me.nadeSel] || 0}`;
-  if (o) line += ` · ⇄ ${WEAPONS[o.id].name}`;
+  if (o) line += `   ⇄ ${WEAPONS[o.id].name}`;
   if (s.mag === 0 && !me.reloadEnd && me.alive && (t * 3) % 1 < 0.6) {
     ctx.fillStyle = '#ff6b5b';
-    line = s.reserve === 0 ? 'NO AMMO · swap ⇄' : 'TAP ⟳ TO RELOAD';
+    line = s.reserve === 0 ? 'No ammo: swap ⇄' : 'Tap ⟳ to reload';
   } else ctx.fillStyle = '#c9d5e2';
-  ctx.fillText(line, x, y + 64);
+  ctx.fillText(line, x, y + 65);
   return y + 74;
 }
 
+// Tab scoreboard, and the match-over results screen
 function drawScoreboard() {
   const W = innerWidth - safe.l - safe.r,
     H = innerHeight - safe.t - safe.b; // drawn inside the HUD's safe-area offset
+  const ended = G.state === 'ended';
   const list =
-    G.state === 'ended' && G.standings
+    ended && G.standings
       ? G.standings
       : [...G.roster.values()].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
   const tdm = G.mode === 'tdm';
+  const age = ended ? G.t - G.endT : 9;
+  if (ended) {
+    ctx.fillStyle = `rgba(6,9,13,${0.6 * Math.min(1, age * 3)})`;
+    ctx.fillRect(-safe.l, -safe.t, innerWidth, innerHeight);
+  }
   const groups = tdm ? [0, 1].map((tm) => list.filter((p) => p.team === tm)) : [list];
-  const rowH = 28;
+  const rowH = 30;
   const rows = groups.reduce((a, g) => a + g.length, 0) + (tdm ? 2 : 0);
-  const pw = Math.min(620, W - 40),
-    ph = 114 + rows * rowH;
-  const voteH = G.state === 'ended' && G.vote ? $('voteBar').offsetHeight + 28 : 0;
+  const headH = ended ? 104 : 78;
+  const pw = Math.min(640, W - 40),
+    ph = headH + 30 + rows * rowH + 14;
+  const voteH = ended && G.vote ? $('voteBar').offsetHeight + 28 : 0;
   const availH = H - voteH;
   const x = W / 2 - pw / 2;
   let y = Math.max(16, (availH - ph) / 2);
@@ -2930,134 +3237,266 @@ function drawScoreboard() {
     ctx.translate(-W / 2, -8);
     y = 8;
   }
-  ctx.fillStyle = 'rgba(12,17,26,0.92)';
-  ctx.beginPath();
-  ctx.roundRect(x, y, pw, ph, 12);
+  // the plate drops in when the match ends
+  const drop = ended ? (1 - Math.min(1, age / 0.3)) ** 3 * 30 : 0;
+  ctx.translate(0, -drop);
+  ctx.globalAlpha = ended ? Math.min(1, age * 4) : 1;
+  platePath(x, y, pw, ph, 16);
+  ctx.fillStyle = 'rgba(17,22,30,0.95)';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(159,176,195,0.24)';
+  ctx.strokeStyle = 'rgba(238,232,220,0.16)';
   ctx.lineWidth = 1;
   ctx.stroke();
+  ctx.save();
+  platePath(x, y, pw, ph, 16);
+  ctx.clip();
+  ctx.fillStyle = hazard();
+  ctx.fillRect(x, y, pw, 5);
+  ctx.restore();
+
   ctx.textAlign = 'center';
-  ctx.font = '900 italic 26px system-ui';
-  ctx.fillStyle = '#ffb03a';
-  if (G.state === 'ended') {
-    let title = 'MATCH OVER';
-    if (tdm) title = G.winTeam >= 0 ? `${TEAM_NAMES[G.winTeam]} TEAM WINS!` : 'DRAW!';
-    else if (list[0]) title = `${list[0].name.toUpperCase()} WINS!`;
-    if (tdm && G.winTeam >= 0) ctx.fillStyle = TEAM_COL[G.winTeam];
-    ctx.fillText(title, W / 2, y + 38);
-    ctx.font = '13px system-ui';
-    ctx.fillStyle = '#9fb0c3';
-    ctx.fillText(`Next match in ${Math.max(0, Math.ceil(G.endAt - G.t))}s`, W / 2, y + 60);
+  let rank = 0,
+    myRank = 0;
+  list.forEach((p, i) => {
+    if (p.id === G.id) myRank = i + 1;
+  });
+  if (ended) {
+    let title = 'Match over',
+      col = HUD.amber;
+    if (tdm) {
+      title = G.winTeam >= 0 ? `${TEAM_NAMES[G.winTeam]} team wins` : 'Draw';
+      if (G.winTeam >= 0) col = TEAM_COL[G.winTeam];
+    } else if (list[0]) {
+      title = `${list[0].name} wins`;
+      col = list[0].color || HUD.amber;
+    }
+    const k = Math.min(1, Math.max(0, age - 0.1) / 0.22);
+    ctx.save();
+    ctx.translate(W / 2, y + 60);
+    const sc = 1 + (1 - k) ** 2 * 0.7;
+    ctx.scale(sc, sc);
+    ctx.transform(1, 0, -0.14, 1, 0, 0);
+    let fs = 50;
+    ctx.font = `900 ${fs}px ${FD}`;
+    const tw = ctx.measureText(title).width;
+    if (tw > pw - 40) {
+      fs = Math.floor((fs * (pw - 40)) / tw);
+      ctx.font = `900 ${fs}px ${FD}`;
+    }
+    ctx.globalAlpha = Math.min(1, age * 4) * Math.min(1, k * 3);
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+    ctx.strokeText(title, 0, 0);
+    ctx.fillStyle = col;
+    ctx.fillText(title, 0, 0);
+    if (k < 1) {
+      ctx.globalAlpha *= 1 - k;
+      ctx.fillStyle = '#fff';
+      ctx.fillText(title, 0, 0);
+    }
+    ctx.restore();
+    ctx.globalAlpha = Math.min(1, age * 4);
+    let you = '';
+    if (tdm) {
+      const mt = teamOf(G.id);
+      you = G.winTeam < 0 ? 'Nobody takes it' : mt === G.winTeam ? 'Your team won' : 'Your team lost';
+    } else if (myRank) you = `You placed #${myRank} of ${list.length}`;
+    const next = `Next match in ${Math.max(0, Math.ceil(G.endAt - G.t))}s`;
+    ctx.font = `700 16px ${FU}`;
+    const w1 = ctx.measureText(you).width;
+    ctx.font = `600 15px ${FU}`;
+    const w2 = ctx.measureText(next).width;
+    const gap = you ? 22 : 0,
+      sx = W / 2 - (w1 + gap + w2) / 2;
+    ctx.textAlign = 'left';
+    ctx.font = `700 16px ${FU}`;
+    ctx.fillStyle = myRank === 1 || (tdm && teamOf(G.id) === G.winTeam) ? '#ffd23f' : HUD.paint;
+    ctx.fillText(you, sx, y + 88);
+    ctx.font = `600 15px ${FU}`;
+    ctx.fillStyle = HUD.muted;
+    ctx.fillText(next, sx + w1 + gap, y + 88);
   } else {
-    ctx.fillText(`ROOM ${G.room}`, W / 2, y + 38);
-    ctx.font = '13px system-ui';
-    ctx.fillStyle = '#9fb0c3';
+    ctx.font = `800 32px ${FD}`;
+    ctx.fillStyle = HUD.amber;
+    ctx.fillText(`Room ${G.room}`, W / 2, y + 44);
+    ctx.font = `600 14px ${FU}`;
+    ctx.fillStyle = HUD.muted;
     ctx.fillText(
-      `${tdm ? 'Team Deathmatch' : 'Free-for-all'} · ${G.map.name} · first to ${G.killLimit}`,
+      `${tdm ? 'Team deathmatch' : 'Free-for-all'} on ${G.map.name}, first to ${G.killLimit}`,
       W / 2,
-      y + 60,
+      y + 66,
     );
   }
-  ctx.font = 'bold 12px system-ui';
-  ctx.fillStyle = '#6f7f93';
+  const cK = x + pw - 172,
+    cD = x + pw - 100,
+    cR = x + pw - 24;
+  let ry = y + headH;
+  ctx.font = `600 13px ${FU}`;
+  ctx.fillStyle = HUD.dim;
   ctx.textAlign = 'left';
-  ctx.fillText('PLAYER', x + 50, y + 90);
+  ctx.fillText('Player', x + 62, ry + 16);
   ctx.textAlign = 'right';
-  ctx.fillText('KILLS', x + pw - 165, y + 90);
-  ctx.fillText('DEATHS', x + pw - 95, y + 90);
-  ctx.fillText('K/D', x + pw - 26, y + 90);
-  let ry = y + 100;
+  ctx.fillText('Kills', cK, ry + 16);
+  ctx.fillText('Deaths', cD, ry + 16);
+  ctx.fillText('K/D', cR, ry + 16);
+  ctx.fillStyle = 'rgba(238,232,220,0.1)';
+  ctx.fillRect(x + 16, ry + 24, pw - 32, 1);
+  ry += 30;
+  let rowI = 0;
+  const baseA = ctx.globalAlpha;
   groups.forEach((g, gi) => {
-    let rank = 0;
+    rank = 0;
     if (tdm) {
       ctx.textAlign = 'left';
-      ctx.font = '900 13px system-ui';
+      ctx.font = `800 20px ${FD}`;
       ctx.fillStyle = TEAM_COL[gi];
-      ctx.fillText(`${TEAM_NAMES[gi]} TEAM: ${G.ts[gi]}`, x + 20, ry + 19);
+      ctx.fillText(`${TEAM_NAMES[gi]} team   ${G.ts[gi]}`, x + 20, ry + 21);
       ry += rowH;
     }
     for (const p of g) {
       rank++;
-      if (p.id === G.id) {
-        ctx.fillStyle = 'rgba(255,176,58,0.16)';
-        ctx.beginPath();
-        ctx.roundRect(x + 8, ry, pw - 16, rowH - 4, 5);
-        ctx.fill();
+      // results rows arrive one after another
+      const ra = ended ? Math.max(0, Math.min(1, (age - 0.3 - rowI * 0.045) / 0.2)) : 1;
+      rowI++;
+      if (ra <= 0) {
+        ry += rowH;
+        continue;
       }
+      ctx.save();
+      ctx.globalAlpha = baseA * ra;
+      ctx.translate((1 - ra) ** 2 * 40, 0);
+      if (p.id === G.id) {
+        slant(x + 10, ry + 1, pw - 20, rowH - 4, 6);
+        ctx.fillStyle = 'rgba(255,182,39,0.16)';
+        ctx.fill();
+        ctx.fillStyle = HUD.amber;
+        ctx.fillRect(x + 10, ry + 1, 3, rowH - 4);
+      }
+      const mid = ry + rowH / 2 + 5;
       ctx.textAlign = 'left';
-      ctx.font = 'bold 14px system-ui';
-      ctx.fillStyle = '#6f7f93';
-      ctx.fillText(String(rank), x + 20, ry + 18);
+      ctx.font = `800 21px ${FD}`;
+      ctx.fillStyle = rank === 1 ? '#ffd23f' : rank === 2 ? '#d6dde6' : rank === 3 ? '#e08b4f' : HUD.dim;
+      ctx.fillText(String(rank), x + 22, mid + 1);
+      slant(x + 44, ry + 7, 11, rowH - 14, 4);
       ctx.fillStyle = p.color;
-      ctx.fillRect(x + 40, ry + 7, 10, 10);
-      ctx.fillStyle = '#fff';
-      ctx.fillText(p.name, x + 58, ry + 18);
+      ctx.fill();
+      ctx.font = `700 16px ${FU}`;
+      ctx.fillStyle = HUD.paint;
+      ctx.fillText(p.name, x + 62, mid);
       ctx.textAlign = 'right';
-      ctx.fillText(String(p.kills), x + pw - 165, ry + 18);
-      ctx.fillStyle = '#9fb0c3';
-      ctx.fillText(String(p.deaths), x + pw - 95, ry + 18);
+      ctx.font = `800 22px ${FD}`;
+      ctx.fillText(String(p.kills), cK, mid + 1);
+      ctx.font = `700 20px ${FD}`;
+      ctx.fillStyle = HUD.muted;
+      ctx.fillText(String(p.deaths), cD, mid + 1);
       const kd = (p.kills / Math.max(1, p.deaths)).toFixed(2);
-      ctx.fillStyle = p.kills >= p.deaths ? '#7ee08a' : '#9fb0c3';
-      ctx.fillText(kd, x + pw - 26, ry + 18);
+      ctx.fillStyle = p.kills >= p.deaths ? '#7ee08a' : HUD.muted;
+      ctx.fillText(kd, cR, mid + 1);
+      ctx.restore();
       ry += rowH;
     }
   });
   ctx.restore();
+  ctx.globalAlpha = 1;
 }
 
-function panel(x, y, w, h, borderCol = 'rgba(159,176,195,0.22)') {
-  ctx.fillStyle = 'rgba(10,15,24,0.7)';
+// HUD plate: two cut corners (top right, bottom left), like the menu panels
+function platePath(x, y, w, h, c) {
   ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 10);
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w - c, y);
+  ctx.lineTo(x + w, y + c);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x + c, y + h);
+  ctx.lineTo(x, y + h - c);
+  ctx.closePath();
+}
+// a parallelogram leaning forward by `k` px
+function slant(x, y, w, h, k) {
+  ctx.beginPath();
+  ctx.moveTo(x + k, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w - k, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+}
+function panel(x, y, w, h, borderCol = 'rgba(238,232,220,0.16)', accent = null) {
+  const c = Math.min(10, h / 4);
+  platePath(x, y, w, h, c);
+  ctx.fillStyle = 'rgba(12,16,22,0.76)';
   ctx.fill();
   ctx.strokeStyle = borderCol;
   ctx.lineWidth = 1;
   ctx.stroke();
-  ctx.fillStyle = 'rgba(255,255,255,0.08)';
-  ctx.fillRect(x + 10, y + 1, Math.max(0, w - 20), 1);
+  ctx.fillStyle = 'rgba(255,255,255,0.07)';
+  ctx.fillRect(x + 1, y + 1, Math.max(0, w - c - 2), 1);
+  if (accent) {
+    ctx.fillStyle = accent;
+    ctx.fillRect(x, y, 3, h - c);
+  }
 }
 function label(text, x, y) {
   ctx.textAlign = 'left';
-  ctx.font = 'bold 10px system-ui';
-  ctx.fillStyle = '#9fb0c3';
+  ctx.font = `600 12px ${FU}`;
+  ctx.fillStyle = HUD.muted;
   ctx.fillText(text, x, y);
 }
 function bar(x, y, w, h, k, color, text, trailK) {
-  const clampK = Math.max(0, Math.min(1, k));
+  const ck = Math.max(0, Math.min(1, k));
   ctx.fillStyle = 'rgba(0,0,0,0.55)';
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 4);
-  ctx.fill();
+  ctx.fillRect(x, y, w, h);
+  // recent damage shows as a pale strip that drains after the bar
   if (trailK !== undefined) {
-    const tk = Math.max(clampK, Math.min(1, trailK));
-    if (tk > clampK) {
-      ctx.fillStyle = 'rgba(255,95,85,0.55)';
-      ctx.beginPath();
-      ctx.roundRect(x, y, w * tk, h, 4);
-      ctx.fill();
+    const tk = Math.max(ck, Math.min(1, trailK));
+    if (tk > ck) {
+      ctx.fillStyle = 'rgba(255,236,214,0.78)';
+      ctx.fillRect(x + w * ck, y, w * (tk - ck), h);
     }
   }
-  if (clampK > 0) {
+  if (ck > 0) {
+    const fw = Math.max(3, w * ck),
+      hi = Math.max(1, Math.floor(h * 0.35));
     ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.roundRect(x, y, Math.max(4, w * clampK), h, 4);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.22)';
-    ctx.fillRect(x + 2, y + 1, Math.max(0, w * clampK - 4), Math.max(1, Math.floor(h * 0.35)));
+    ctx.fillRect(x, y, fw, h);
+    ctx.fillStyle = 'rgba(255,255,255,0.25)';
+    ctx.fillRect(x, y, fw, hi);
+    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    ctx.fillRect(x, y + h - hi, fw, hi);
   }
-  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  for (let i = 1; i < 4; i++) ctx.fillRect(Math.round(x + (w * i) / 4), y, 1, h);
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
   ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 4);
-  ctx.stroke();
+  ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
   if (text !== undefined) {
-    ctx.font = 'bold 11px system-ui';
+    ctx.font = `800 ${h + 2}px ${FD}`;
     ctx.textAlign = 'right';
-    ctx.fillStyle = 'rgba(0,0,0,0.85)';
-    ctx.fillText(String(text), x + w - 4, y + h - 2);
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+    ctx.strokeText(String(text), x + w - 5, y + h - 1);
     ctx.fillStyle = '#fff';
-    ctx.fillText(String(text), x + w - 5, y + h - 3);
+    ctx.fillText(String(text), x + w - 5, y + h - 1);
+  }
+}
+// slanted segments (the jet fuel gauge); a partly used segment dims instead of shrinking
+function segBar(x, y, w, h, k, color, n = 16) {
+  const gap = 2,
+    sw = (w - gap * (n - 1)) / n,
+    lit = Math.max(0, Math.min(1, k)) * n;
+  for (let i = 0; i < n; i++) {
+    const sx = x + i * (sw + gap),
+      f = Math.max(0, Math.min(1, lit - i));
+    slant(sx, y, sw, h, 2);
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fill();
+    if (f > 0) {
+      ctx.globalAlpha = 0.3 + 0.7 * f;
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
   }
 }
 
@@ -3083,15 +3522,15 @@ function drawIdle(t) {
 }
 function drawConnecting() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = '#0d1117';
+  ctx.fillStyle = '#0e131a';
   ctx.fillRect(0, 0, CW, CH);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = '#fff';
-  ctx.font = '20px system-ui';
+  ctx.fillStyle = HUD.paint;
+  ctx.font = `800 30px ${FD}`;
   ctx.textAlign = 'center';
   ctx.fillText(G.rejoin ? 'Connection lost. Reconnecting…' : 'Connecting…', innerWidth / 2, innerHeight / 2);
-  ctx.font = '13px system-ui';
-  ctx.fillStyle = '#9fb0c3';
+  ctx.font = `600 15px ${FU}`;
+  ctx.fillStyle = HUD.muted;
   const how =
     input.device === 'touch'
       ? 'Tap here to cancel'

@@ -28,12 +28,15 @@
     <link rel="modulepreload" href="/shared/weapons-util.js" />
     <link rel="modulepreload" href="/shared/physics.js" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
-    <meta name="theme-color" content="#0d1117" />
+    <meta name="theme-color" content="#0e131a" />
     <title>Jetstrike</title>
     <link
       rel="icon"
       href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚀</text></svg>"
     />
+    <link rel="preload" href="/fonts/big-shoulders-display.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/barlow-semi-condensed-600.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/barlow-semi-condensed-700.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
@@ -50,9 +53,11 @@
         <div class="titlebar">
           <div>
             <h1>JET<span>STRIKE</span></h1>
-            <p class="tag">Jetpack arena shooter · LAN &amp; online · controller ready</p>
+            <p class="tag">A jetpack arena shooter. Play online or on your LAN, with mouse, controller or touch.</p>
           </div>
-          <button id="fsMenu" class="ghost" title="Fullscreen">⛶ Fullscreen</button>
+          <button id="fsMenu" class="ghost" title="Fullscreen" aria-label="Fullscreen">
+            ⛶<span class="fs-txt"> Fullscreen</span>
+          </button>
         </div>
 
         <div class="grid">
@@ -159,13 +164,15 @@
     </div>
 
     <div id="voteBar" class="vote-bar hidden">
-      <div class="vote-head"><span>VOTE NEXT MAP</span><small id="voteHint">Click or press 1 / 2 / 3</small></div>
+      <div class="vote-head">
+        <span>Vote for the next map</span><small id="voteHint">Click or press 1 / 2 / 3</small>
+      </div>
       <div id="voteCards" class="vote-cards"></div>
     </div>
 
     <div id="toast" class="hidden"></div>
     <div id="rotate">
-      <b>📱</b>Turn your phone sideways to play<small style="color: #8a97a8"
+      <b>📱</b>Turn your phone sideways to play<small style="color: #a3adba"
         >Landscape gives you room for both thumbs</small
       >
     </div>

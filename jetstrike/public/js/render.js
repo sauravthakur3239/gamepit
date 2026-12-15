@@ -8,6 +8,9 @@ const CHUNK = 16; // tiles per chunk side
 const CPX = CHUNK * TILE; // chunk size in world px
 const MAX_CHUNKS = 24;
 
+const FONT_NUM = "'Big Shoulders Display', 'Barlow Semi Condensed', system-ui, sans-serif",
+  FONT_UI = "'Barlow Semi Condensed', system-ui, sans-serif";
+
 export const hash = (x, y) => {
   let h = (x * 374761393 + y * 668265263) | 0;
   h = (h ^ (h >>> 13)) * 1274126177;
@@ -1467,13 +1470,13 @@ export function drawSoldier(ctx, s, t, isMe) {
   }
 
   if (!isMe && !s.dead && s.name) {
-    ctx.font = 'bold 11px system-ui, sans-serif';
+    ctx.font = `700 12px ${FONT_UI}`;
     ctx.textAlign = 'center';
     if (s.reloading) {
-      ctx.font = 'bold 9px system-ui, sans-serif';
-      ctx.fillStyle = '#ffd166';
-      ctx.fillText('RELOADING', s.x, s.y - 57);
-      ctx.font = 'bold 11px system-ui, sans-serif';
+      ctx.font = `700 10px ${FONT_UI}`;
+      ctx.fillStyle = '#ffd27a';
+      ctx.fillText('Reloading', s.x, s.y - 57);
+      ctx.font = `700 12px ${FONT_UI}`;
     }
     ctx.fillStyle = 'rgba(0,0,0,0.65)';
     ctx.fillText(s.name, s.x + 1, s.y - 44);
@@ -1643,7 +1646,7 @@ export function drawProjectile(ctx, b, t) {
 // ------------------------------------------------------------ particles (batched)
 export function drawParticles(ctx, parts) {
   for (const p of parts) {
-    if (p.type === 'glow') continue;
+    if (p.type === 'glow' || p.type === 'beam') continue;
     const k = p.life / p.max;
     if (p.type === 'smoke') {
       ctx.globalAlpha = (p.a ?? 0.35) * k;
@@ -1660,10 +1663,14 @@ export function drawParticles(ctx, parts) {
       ctx.stroke();
     } else if (p.type === 'text') {
       ctx.globalAlpha = Math.min(1, k * 2);
-      ctx.font = `bold ${p.size}px system-ui, sans-serif`;
+      // damage numbers: condensed figures that pop in, with a dark outline instead of a drop shadow
+      const pop = 1 + Math.max(0, k - 0.8) * 2.5;
+      ctx.font = `800 ${Math.round(p.size * 1.3 * pop)}px ${FONT_NUM}`;
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#000';
-      ctx.fillText(p.text, p.x + 1, p.y + 1);
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+      ctx.strokeText(p.text, p.x, p.y);
       ctx.fillStyle = p.color;
       ctx.fillText(p.text, p.x, p.y);
     } else if (p.type === 'bolt') {
@@ -1688,9 +1695,21 @@ export function drawParticles(ctx, parts) {
   }
   ctx.globalCompositeOperation = 'lighter';
   for (const p of parts) {
-    if (p.type !== 'glow') continue;
     const k = p.life / p.max;
-    drawGlow(ctx, p.x, p.y, p.size * (0.6 + k * 0.6), p.color, k);
+    if (p.type === 'glow') drawGlow(ctx, p.x, p.y, p.size * (0.6 + k * 0.6), p.color, k);
+    else if (p.type === 'beam') {
+      // spawn: a column of light that narrows onto the player
+      const w = p.size * k,
+        top = p.y - 420;
+      const g = ctx.createLinearGradient(0, top, 0, p.y + 10);
+      g.addColorStop(0, rgba(p.color, 0));
+      g.addColorStop(0.75, rgba(p.color, +(0.55 * k).toFixed(2)));
+      g.addColorStop(1, rgba('#ffffff', +(0.9 * k).toFixed(2)));
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = g;
+      ctx.fillRect(p.x - w / 2, top, w, p.y + 10 - top);
+      drawGlow(ctx, p.x, p.y - 10, 50 + 40 * k, p.color, k);
+    }
   }
   ctx.globalCompositeOperation = 'source-over';
   ctx.globalAlpha = 1;
