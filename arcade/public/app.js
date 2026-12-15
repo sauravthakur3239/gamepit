@@ -1,8 +1,8 @@
 // Builds the page from games.json and keeps the "live" numbers fresh from /api/live.
-// All the motion lives in fx.js; this file only turns data into elements.
-import * as fx from './fx.js';
 const $ = (id) => document.getElementById(id);
 const POLL_MS = 20000;
+const HERO_MS = 7000; // how long each game stays in the banner
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let catalog = null,
   live = {},
   filter = 'All';
@@ -35,97 +35,133 @@ const joinUrl = (g, code) => {
 };
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const isNew = (g) => g.added && Date.now() - Date.parse(g.added) < 30 * 864e5;
-const pad = (n, w = 2) => String(n).padStart(w, '0');
 // Opened from the home-screen icon? Then games load in /play (fullscreen inside the app):
 // a link to another site would open in a browser sheet with a toolbar instead.
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const playUrl = (g) => (standalone ? `/play?g=${encodeURIComponent(g.id)}` : safeUrl(g.url));
 const joinLink = (g, code) =>
   standalone ? `/play?g=${encodeURIComponent(g.id)}&room=${encodeURIComponent(code)}` : joinUrl(g, code);
-const accent = (g) => (/^#[0-9a-f]{3,8}$/i.test(g.accent || '') ? g.accent : '#ff2e88');
+const accent = (g) => (/^#[0-9a-f]{3,8}$/i.test(g.accent || '') ? g.accent : '#ffc83d');
 
 function logoParts(g) {
   if (Array.isArray(g.logo) && g.logo.length === 2) return [g.logo[0], el('b', {}, g.logo[1])];
   return g.title;
 }
-function tags(g, withPlayers = true) {
+function tags(g, max = 3) {
   return el(
     'div.meta',
     {},
-    withPlayers && g.players ? el('span.tag.players', {}, g.players) : null,
-    (g.tags || []).map((t) => el('span.tag', {}, t)),
+    (g.tags || []).slice(0, max).map((t) => el('span.tag', {}, t)),
   );
 }
 function liveLine(g) {
   const L = live[g.id];
   if (!g.live) return null;
-  if (!L) return el('span.live-note', {}, el('span.dot.idle'), 'Live status unavailable');
-  if (L.playing > 0) return el('span.live-note', {}, el('span.dot'), `${plural(L.playing, 'player')} online now`);
-  return el('span.live-note', {}, el('span.dot.idle'), 'Nobody online yet, start a match');
+  if (!L) return el('p.live-note', {}, el('span.dot.idle'), 'Live status unavailable');
+  if (L.playing > 0) return el('p.live-note', {}, el('span.dot'), `${plural(L.playing, 'player')} online now`);
+  return el('p.live-note', {}, el('span.dot.idle'), 'Nobody online yet, start a match');
 }
 
-// ------------------------------------------------------------------ featured game: a glowing arcade screen
-let featTimer = null;
-function renderFeatured() {
-  const g = catalog.games.find((x) => x.featured) || catalog.games[0];
-  const box = $('featured');
-  if (!g) {
-    box.hidden = true;
-    return;
-  }
-  box.style.setProperty('--accent', accent(g));
-  const imgs = (g.images || []).map((src, i) =>
-    el('img', { src, alt: i ? '' : `${g.title} gameplay`, class: i ? '' : 'on', loading: 'lazy' }),
+// ------------------------------------------------------------------ hero banner
+// Each game gets a full-bleed background that slowly zooms; the banner moves on every HERO_MS,
+// or straight away when you hover / focus / tap one of the tiles along its bottom edge.
+const hero = { games: [], i: 0, timer: 0, paused: false };
+
+function renderHero() {
+  const featured = catalog.games.find((g) => g.featured);
+  hero.games = [featured, ...catalog.games.filter((g) => g !== featured)].filter((g) => g?.images?.length);
+  $('heroBg').replaceChildren(
+    ...hero.games.map((g) => el('div.slide', {}, el('img', { src: g.images[0], alt: '', loading: 'eager' }))),
   );
+  $('heroTiles').replaceChildren(
+    ...hero.games.map((g, i) => {
+      const b = el(
+        'button.tile',
+        { type: 'button', style: `--accent:${accent(g)}`, 'aria-label': `Show ${g.title}` },
+        el('img', { src: g.images[1] || g.images[0], alt: '', loading: 'lazy' }),
+        el('span.tile-name', {}, g.title),
+        el('span.tile-bar', { 'aria-hidden': 'true' }, el('i')),
+      );
+      const pick = () => showHero(i);
+      b.addEventListener('pointerenter', (e) => e.pointerType === 'mouse' && pick());
+      b.addEventListener('focus', pick);
+      b.addEventListener('click', pick);
+      return b;
+    }),
+  );
+  const tiles = $('heroTiles');
+  tiles.addEventListener('pointerenter', () => pauseHero(true));
+  tiles.addEventListener('pointerleave', () => pauseHero(false));
+  showHero(0);
+}
+
+function heroContent(g) {
   const L = live[g.id];
   const best = (L?.rooms || []).filter((r) => r.humans > 0).sort((a, b) => b.humans - a.humans)[0];
-  box.replaceChildren(
+  return [
     el(
-      'div.screen',
+      'p.eyebrow',
       {},
-      el(
-        'div.screen-glass',
-        {},
-        imgs,
-        el('span.screen-badge.px', {}, L && L.playing > 0 ? `● ${L.playing} PLAYING` : '● ATTRACT MODE'),
-        el('span.screen-corner.px', {}, 'P1 READY'),
-      ),
+      g.featured ? '★ Featured' : 'Now showing',
+      isNew(g) ? el('span.new', {}, 'NEW') : null,
+      g.players ? el('span.sep', {}, g.players) : null,
     ),
+    el('h2.hero-title', {}, logoParts(g)),
+    el('p.hero-desc', {}, g.description || g.pitch),
     el(
-      'div.feat-info',
+      'div.actions',
       {},
-      el('p.px.kicker', {}, '★ FEATURED GAME', isNew(g) ? el('span.new-chip', {}, 'NEW') : null),
-      el('h2.glitch', { 'data-text': (g.logo || [g.title]).join('').toUpperCase() }, logoParts(g)),
-      el('p.desc', {}, g.description || g.pitch),
-      tags(g),
-      el(
-        'div.actions',
-        {},
-        el('a.btn.neon.magnetic', { href: playUrl(g) }, el('span.px', {}, '▶ PLAY NOW')),
-        best
-          ? el(
-              'a.btn.ghost.magnetic',
-              { href: joinLink(g, best.code) },
-              `Join ${best.code} (${plural(best.humans, 'player')})`,
-            )
-          : null,
-      ),
-      liveLine(g),
+      el('a.btn.big', { href: playUrl(g) }, '▶  Play now'),
+      best
+        ? el('a.btn.ghost', { href: joinLink(g, best.code) }, `Join ${best.code} (${plural(best.humans, 'player')})`)
+        : null,
     ),
-  );
-  clearInterval(featTimer);
-  if (imgs.length > 1 && !fx.reduced) {
-    let i = 0;
-    featTimer = setInterval(() => {
-      imgs[i].classList.remove('on');
-      i = (i + 1) % imgs.length;
-      imgs[i].classList.add('on');
-      fx.glitchOnce(box.querySelector('.screen'));
-    }, 5000);
-  }
+    liveLine(g),
+  ].filter(Boolean);
 }
 
-// ------------------------------------------------------------------ live rooms strip
+function showHero(i, animate = true) {
+  const g = hero.games[i];
+  if (!g) return;
+  const changed = i !== hero.i || animate === 'first';
+  hero.i = i;
+  $('hero').style.setProperty('--accent', accent(g));
+  [...$('heroBg').children].forEach((s, k) => s.classList.toggle('on', k === i));
+  [...$('heroTiles').children].forEach((t, k) => {
+    t.classList.toggle('on', k === i);
+    t.setAttribute('aria-pressed', String(k === i));
+  });
+  const box = $('heroContent');
+  if (changed || !box.childElementCount) {
+    box.classList.remove('enter');
+    void box.offsetWidth; // restart the slide-in animation
+    box.classList.add('enter');
+  }
+  box.replaceChildren(...heroContent(g));
+  restartBar();
+  schedule();
+}
+// the active tile's bar fills up while that game is showing
+function restartBar() {
+  const bar = $('heroTiles').querySelector('.tile.on .tile-bar i');
+  if (!bar) return;
+  bar.style.animation = 'none';
+  void bar.offsetWidth;
+  bar.style.animation = '';
+}
+function schedule() {
+  clearTimeout(hero.timer);
+  if (hero.paused || reduced || hero.games.length < 2) return;
+  hero.timer = setTimeout(() => showHero((hero.i + 1) % hero.games.length), HERO_MS);
+}
+function pauseHero(p) {
+  hero.paused = p;
+  $('hero').classList.toggle('paused', p);
+  if (!p) restartBar();
+  schedule();
+}
+
+// ------------------------------------------------------------------ live rooms list
 function renderRooms() {
   const items = [];
   for (const g of catalog.games) {
@@ -137,143 +173,156 @@ function renderRooms() {
   $('rooms').replaceChildren(
     ...items
       .slice(0, 12)
-      .map(({ g, r }, i) =>
+      .map(({ g, r }) =>
         el(
           'div.room',
-          { style: `--accent:${accent(g)};--i:${i}` },
+          { style: `--accent:${accent(g)}` },
           el(
             'div',
             {},
             el('b', {}, `${g.title} · ${r.code}`),
-            el('span', {}, [r.map, r.mode ? r.mode.toUpperCase() : ''].filter(Boolean).join(' · ')),
             el(
-              'span.counts',
+              'span',
               {},
-              el('span.who', {}, plural(r.humans, 'player')),
-              r.bots ? ` + ${plural(r.bots, 'bot')}` : '',
+              [
+                r.map,
+                r.mode ? r.mode.toUpperCase() : '',
+                plural(r.humans, 'player') + (r.bots ? ` + ${plural(r.bots, 'bot')}` : ''),
+              ]
+                .filter(Boolean)
+                .join(' · '),
             ),
           ),
-          el(
-            'a.btn.neon.sm',
-            { href: joinLink(g, r.code), 'aria-label': `Join ${g.title} room ${r.code}` },
-            el('span.px', {}, 'JOIN'),
-          ),
+          el('a.btn.sm', { href: joinLink(g, r.code), 'aria-label': `Join ${g.title} room ${r.code}` }, 'Join'),
         ),
       ),
   );
 }
 
-// ------------------------------------------------------------------ game grid: holographic cards
+// ------------------------------------------------------------------ game grid
 function renderChips() {
   const all = ['All', ...new Set(catalog.games.flatMap((g) => g.tags || []))];
-  $('chips').hidden = catalog.games.length < 3; // filters only help once there are a few games
+  $('chips').hidden = catalog.games.length < 6; // filters only help once there are plenty of games
   $('chips').replaceChildren(
     ...all.map((t) => {
       const b = el('button.chip', { type: 'button', 'aria-pressed': String(t === filter) }, t);
       b.onclick = () => {
         filter = t;
         renderChips();
-        renderGrid(true);
+        renderGrid();
       };
       return b;
     }),
   );
 }
-function renderGrid(animate = false) {
+
+// Hover (or keyboard focus) on a card flips through its screenshots; leaving puts the first one back.
+function slideshow(card, frame, ms = 1100) {
+  const imgs = [...frame.querySelectorAll('img')];
+  if (imgs.length < 2) return;
+  let i = 0,
+    timer = 0;
+  const show = (n) => {
+    imgs[i].classList.remove('on');
+    i = n;
+    imgs[i].classList.add('on');
+  };
+  const start = () => {
+    if (timer || reduced) return;
+    show((i + 1) % imgs.length);
+    timer = setInterval(() => show((i + 1) % imgs.length), ms);
+  };
+  const stop = () => {
+    clearInterval(timer);
+    timer = 0;
+    show(0);
+  };
+  card.addEventListener('pointerenter', start);
+  card.addEventListener('pointerleave', stop);
+  card.addEventListener('focusin', start);
+  card.addEventListener('focusout', stop);
+}
+
+function renderGrid() {
   const games = catalog.games.filter((g) => filter === 'All' || (g.tags || []).includes(filter));
-  const cards = games.map((g, i) => {
+  const cards = games.map((g) => {
     const L = live[g.id];
-    const num = catalog.games.indexOf(g) + 1;
-    const imgs = (g.images || []).slice(0, 2).map((src) => el('img', { src, alt: '', loading: 'lazy' }));
-    return el(
+    const card = el(
       'article.card',
-      { style: `--accent:${accent(g)};--i:${i}` },
+      { style: `--accent:${accent(g)}` },
       el(
         'div.thumb',
         {},
-        imgs,
+        (g.images || [])
+          .slice(0, 3)
+          .map((src, i) => el('img', { src, alt: '', class: i ? '' : 'on', loading: 'lazy' })),
+        el('span.play-orb', { 'aria-hidden': 'true' }, '▶'),
         L && L.playing > 0 ? el('span.badge', {}, el('span.dot'), `${L.playing} playing`) : null,
-        isNew(g) ? el('span.badge.new.px', {}, 'NEW') : null,
-        el('span.num', { 'aria-hidden': 'true' }, pad(num)),
+        isNew(g) ? el('span.badge.new', {}, 'NEW') : null,
       ),
-      el('div.holo', { 'aria-hidden': 'true' }),
       el(
         'div.card-body',
         {},
         el('h3', {}, g.title),
         el('p', {}, g.pitch),
-        tags(g, false),
         el(
           'div.row',
           {},
-          el('span.players', {}, g.players || ''),
-          el('a.btn.play.stretch', { href: playUrl(g), 'aria-label': `Play ${g.title}` }, el('span.px', {}, 'PLAY ▶')),
+          tags(g, 2),
+          el('a.btn.sm.stretch', { href: playUrl(g), 'aria-label': `Play ${g.title}` }, 'Play'),
         ),
       ),
     );
+    slideshow(card, card.querySelector('.thumb'));
+    return card;
   });
   for (let i = 0; i < (filter === 'All' ? catalog.comingSoon || 0 : 0); i++) {
     cards.push(
       el(
         'article.card.soon',
-        { style: `--i:${cards.length}` },
-        el(
-          'div',
-          {},
-          el('div.soon-icon.px', { 'aria-hidden': 'true' }, '?'),
-          el('h3', {}, 'Next game loading', el('span.soon-dots')),
-          el('p', {}, 'Something new is being built. Check back soon.'),
-          el('div.loadbar', { 'aria-hidden': 'true' }, el('i')),
-        ),
+        {},
+        el('div.soon-icon', { 'aria-hidden': 'true' }, '?'),
+        el('h3', {}, 'Next game coming soon'),
+        el('p', {}, 'Something new is being built.'),
       ),
     );
   }
+  cards.forEach((c, i) => c.style.setProperty('--d', `${i * 90}ms`));
   $('grid').replaceChildren(...cards);
-  $('gameCount').textContent = pad(catalog.games.length);
-  if (animate) fx.popIn(cards);
+  revealOnScroll(cards);
+}
+
+// cards rise into place the first time they scroll into view
+const io =
+  'IntersectionObserver' in window && !reduced
+    ? new IntersectionObserver(
+        (entries) => {
+          for (const e of entries) {
+            if (!e.isIntersecting) continue;
+            e.target.classList.add('in');
+            io.unobserve(e.target);
+          }
+        },
+        { threshold: 0.15 },
+      )
+    : null;
+let revealed = false;
+function revealOnScroll(nodes) {
+  if (!io || revealed) return nodes.forEach((n) => n.classList.add('in'));
+  nodes.forEach((n) => {
+    n.classList.add('pre');
+    io.observe(n);
+  });
+  revealed = true; // later re-renders (live updates, filters) appear without replaying the entrance
 }
 
 function renderHud() {
   const total = Object.values(live).reduce((n, L) => n + (L?.playing || 0), 0);
-  const anyLive = catalog.games.some((g) => g.live);
-  $('livePill').hidden = !anyLive;
-  $('liveText').textContent = pad(total, 3);
+  $('livePill').hidden = !catalog.games.some((g) => g.live);
+  $('liveText').textContent = `${total} online`;
   $('livePill')
     .querySelector('.dot')
     .classList.toggle('idle', total === 0);
-}
-
-function renderTicker() {
-  const words = [
-    ...catalog.games.map((g) => g.title.toUpperCase()),
-    'NO INSTALLS',
-    'NO ACCOUNTS',
-    '100% FREE',
-    'PLAY ANYWHERE',
-  ];
-  const run = () => words.map((w, i) => [el('span', { class: i % 2 ? 'solid' : '' }, w), el('em', {}, '✦')]);
-  $('ticker').replaceChildren(el('div.ticker-run', {}, run()), el('div.ticker-run', {}, run()));
-}
-
-function renderCounters() {
-  $('counters').replaceChildren(
-    el(
-      'div.counter',
-      {},
-      el('b', { 'data-count': catalog.games.length, 'data-pad': 2 }, '00'),
-      el('span.px', {}, 'GAMES'),
-    ),
-    el('div.counter', {}, el('b', {}, '0'), el('span.px', {}, 'INSTALLS')),
-    el('div.counter', {}, el('b', {}, '∞'), el('span.px', {}, 'FREE PLAYS')),
-  );
-}
-
-function renderAll() {
-  renderFeatured();
-  renderRooms();
-  renderChips();
-  renderGrid();
-  renderHud();
 }
 
 async function refreshLive() {
@@ -285,7 +334,7 @@ async function refreshLive() {
     const next = data.games || {};
     if (JSON.stringify(next) === JSON.stringify(live)) return; // nothing changed: leave the page alone
     live = next;
-    renderFeatured();
+    $('heroContent').replaceChildren(...heroContent(hero.games[hero.i]));
     renderRooms();
     renderGrid();
     renderHud();
@@ -318,14 +367,10 @@ function setupInstall() {
   let deferred = null;
   const show = () => {
     box.hidden = false;
-    requestAnimationFrame(() => requestAnimationFrame(() => box.classList.add('show')));
   };
   const close = () => {
-    box.classList.remove('show');
+    box.hidden = true;
     localStorage.setItem('arcade.installDismissed', String(Date.now()));
-    setTimeout(() => {
-      box.hidden = true;
-    }, 500);
   };
   const snoozed = Date.now() - +(localStorage.getItem('arcade.installDismissed') || 0) < 7 * 864e5;
   $('installClose').onclick = close;
@@ -371,14 +416,16 @@ async function start() {
   $('siteTitle').textContent = title;
   $('introTitle').textContent = title;
   document.title = `${title} · free browser games`;
-  $('tagline').textContent = site.tagline || '';
   $('footTag').textContent = site.tagline || '';
-  renderTicker();
-  renderCounters();
-  renderAll();
+  renderHero();
+  renderRooms();
+  renderChips();
+  renderGrid();
+  renderHud();
   setupInstall();
+  // the banner keeps still while the tab is in the background
+  document.addEventListener('visibilitychange', () => (document.hidden ? clearTimeout(hero.timer) : schedule()));
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
-  fx.init({ title });
   await refreshLive();
   setInterval(refreshLive, POLL_MS);
   document.addEventListener('visibilitychange', refreshLive);

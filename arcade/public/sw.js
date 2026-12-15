@@ -1,12 +1,11 @@
 // Service worker: lets the installed app open (with the last-seen game list) even when offline.
 // Network first, so a new deploy shows up on the next launch; the cache is only the fallback.
 // Only this site's own files are handled: games, fonts and /api/live always go to the network.
-const CACHE = 'arcade-v1';
+const CACHE = 'arcade-v2';
 const SHELL = [
   '/',
   '/style.css',
   '/app.js',
-  '/fx.js',
   '/games.json',
   '/play',
   '/play.js',

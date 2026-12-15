@@ -8,13 +8,13 @@
       name="description"
       content="Free browser games. No installs, no accounts. Play on PC, phone or with a controller."
     />
-    <meta name="theme-color" content="#0a0614" />
+    <meta name="theme-color" content="#07080f" />
     <meta property="og:title" content="ARCADE · free browser games" />
     <meta property="og:description" content="Free browser games. No installs, no accounts. Open a link and play." />
     <meta property="og:image" content="/img/jetstrike-1.webp" />
     <link
       rel="icon"
-      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%230a0614'/><path d='M18 44 32 14l14 30-14-7z' fill='%23ff2e88'/></svg>"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%2307080f'/><path d='M18 44 32 14l14 30-14-7z' fill='%23ffc83d'/></svg>"
     />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
@@ -24,93 +24,59 @@
     <meta name="apple-mobile-web-app-title" content="Arcade" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Bungee&family=Chakra+Petch:wght@400;600;700&family=Press+Start+2P&display=swap"
-    />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" />
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
-    <!-- intro: shown once per visit, click or any key skips it -->
-    <div class="boot" id="boot" hidden aria-hidden="true">
-      <div class="boot-screen">
-        <p class="px dim">GAMEPIT ENTERTAINMENT</p>
-        <p class="boot-coin">INSERT COIN</p>
-        <p class="px"><span id="bootCredit">CREDIT 00</span></p>
-      </div>
-    </div>
+    <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
 
-    <div class="sky" aria-hidden="true"><canvas id="stars"></canvas></div>
-    <canvas id="fx" aria-hidden="true"></canvas>
-    <div class="cursor gone" id="cursor" aria-hidden="true"><i></i></div>
-    <div class="crt" aria-hidden="true"></div>
-
-    <header class="hud" id="hud">
-      <a class="brand" href="/" aria-label="Arcade home"
-        ><span class="mark" aria-hidden="true"></span><span id="siteTitle">ARCADE</span></a
-      >
-      <div class="hud-stats">
-        <div class="stat"><span class="px lbl">SCORE</span><span class="px val" id="score">000000</span></div>
-        <div class="stat hide-sm">
-          <span class="px lbl">HI-SCORE</span><span class="px val hi" id="hiScore">000000</span>
-        </div>
-        <div class="stat live-stat" id="livePill">
-          <span class="px lbl"><span class="dot idle"></span>ONLINE</span><span class="px val" id="liveText">000</span>
-        </div>
+    <header class="top">
+      <div class="wrap top-row">
+        <a class="brand" href="/" aria-label="Arcade home"
+          ><span class="mark" aria-hidden="true"></span><span id="siteTitle">ARCADE</span></a
+        >
+        <span class="online" id="livePill" hidden
+          ><span class="dot idle"></span><span id="liveText">0 online</span></span
+        >
       </div>
     </header>
 
-    <main>
-      <section class="intro" id="intro" aria-labelledby="introTitle">
-        <div class="sun" aria-hidden="true"></div>
-        <div class="horizon" aria-hidden="true"><div class="floor"></div></div>
-        <canvas id="logoCanvas" aria-hidden="true"></canvas>
-        <div class="intro-ui">
-          <p class="px kicker"><span class="blink">▶</span> GAMEPIT PRESENTS</p>
-          <h1 id="introTitle" class="sr-only">ARCADE</h1>
-          <div class="logo-space" aria-hidden="true"></div>
-          <p class="intro-tag" id="tagline"></p>
-          <div class="intro-cta">
-            <a class="btn neon magnetic" href="#games"><span class="px">PRESS START</span></a>
-            <div class="counters" id="counters"></div>
-          </div>
-        </div>
-        <p class="px scroll-hint" aria-hidden="true">SCROLL<span>▼</span></p>
-      </section>
+    <!-- the big banner: one game at a time, switches on its own or when you hover a tile -->
+    <section class="hero" id="hero" aria-label="Featured games">
+      <h1 class="sr-only" id="introTitle">ARCADE</h1>
+      <div class="hero-bg" id="heroBg" aria-hidden="true"></div>
+      <div class="hero-shade" aria-hidden="true"></div>
+      <div class="wrap hero-inner">
+        <div class="hero-content" id="heroContent" aria-live="polite"></div>
+        <div class="hero-tiles" id="heroTiles" role="group" aria-label="Pick a game"></div>
+      </div>
+    </section>
 
-      <div class="ticker" aria-hidden="true"><div class="ticker-track" id="ticker"></div></div>
-
-      <section class="featured reveal" id="featured" aria-label="Featured game"></section>
-
-      <section class="rooms-wrap reveal" id="roomsWrap" hidden aria-labelledby="roomsTitle">
+    <main class="wrap">
+      <section class="block" id="roomsWrap" hidden aria-labelledby="roomsTitle">
         <div class="section-head">
-          <h2 id="roomsTitle" class="scramble"><span class="dot"></span>LIVE NOW</h2>
+          <h2 id="roomsTitle"><span class="dot"></span>Live now</h2>
           <p class="muted" id="roomsHint"></p>
         </div>
         <div class="rooms" id="rooms"></div>
       </section>
 
-      <section class="reveal" id="games" aria-labelledby="gamesTitle">
+      <section class="block" id="games" aria-labelledby="gamesTitle">
         <div class="section-head">
-          <div>
-            <p class="px kicker">STAGE SELECT · <span id="gameCount">00</span> GAMES</p>
-            <h2 id="gamesTitle" class="scramble">CHOOSE YOUR GAME</h2>
-          </div>
+          <h2 id="gamesTitle">All games</h2>
           <div class="chips" id="chips" role="group" aria-label="Filter games"></div>
         </div>
         <div class="grid" id="grid"></div>
       </section>
     </main>
 
-    <footer class="foot reveal">
-      <p class="px kicker">CONTINUE? <span id="countdown">9</span></p>
-      <p class="foot-big">KEEP PLAYING</p>
-      <p class="muted" id="footTag"></p>
-      <button class="get-app" id="installAgain" type="button" hidden>📲 Add ARCADE to your home screen</button>
-      <p class="px tiny dim">↑↑↓↓←→←→BA</p>
+    <footer class="foot">
+      <div class="wrap">
+        <p class="foot-logo">ARCADE</p>
+        <p class="muted" id="footTag"></p>
+        <button class="get-app" id="installAgain" type="button" hidden>Add ARCADE to your home screen</button>
+      </div>
     </footer>
-
-    <div class="toast px" id="toast" role="status" aria-live="polite"></div>
 
     <aside class="install" id="install" hidden aria-label="Install the app">
       <span class="install-ico" aria-hidden="true"><img src="/icons/icon-192.png" alt="" /></span>
@@ -118,7 +84,7 @@
         <b>Get the ARCADE app</b>
         <span id="installHow">Games open fullscreen from your home screen.</span>
       </div>
-      <button class="btn neon sm" id="installBtn" type="button" hidden><span class="px">INSTALL</span></button>
+      <button class="btn sm" id="installBtn" type="button" hidden>Install</button>
       <button class="install-x" id="installClose" type="button" aria-label="Dismiss">✕</button>
     </aside>
 
