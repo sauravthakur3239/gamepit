@@ -14,6 +14,10 @@ const FINAL = 2.85;
 const IDLE = 620,
   REDLINE = 2100;
 const MAX_STEER = 0.62;
+// Real trucks take a minute to reach highway speed with a full load: more fun with a bit more go.
+const POWER_BOOST = 1.6;
+const SHIFT_UP = 0.25,
+  SHIFT_DOWN = 0.2; // seconds without drive during a gear change
 const TRACTOR_MASS = 8200;
 export const TANK = 500;
 export const ENGINES = [
@@ -183,6 +187,7 @@ export class Truck {
   // input: { steer -1..1 (+right), throttle 0..1, brake 0..1, handbrake bool }
   update(dt, input, world) {
     this.time += dt;
+    this.stepDt = dt;
     const M = this.mass;
     const eng = this.engine;
     const power = (1 - Math.max(0, this.damage - 0.5) * 0.8) * (this.fuel > 0 ? 1 : 0);
@@ -249,13 +254,13 @@ export class Truck {
         // skip a gear when lightly loaded
         if (g < 12 && M < 22000 && this.throttle < 0.9 && wheelRpm * RATIOS[g] * FINAL > 1100) g++;
         this.gear = g;
-        this.shift = 0.4;
+        this.shift = SHIFT_UP;
       } else if (rawRpm < down && this.gear > 1) {
         // after hard braking drop several gears at once, to the one that puts the engine back in its band
         let g = this.gear - 1;
         while (g > 1 && wheelRpm * RATIOS[g - 1] * FINAL < 1150) g--;
         this.gear = g;
-        this.shift = 0.3;
+        this.shift = SHIFT_DOWN;
       }
     }
 
@@ -263,12 +268,12 @@ export class Truck {
     const slope = this.slope || 0; // sin of the road angle, + = uphill
     let drive = 0;
     if (this.shift <= 0 && this.throttle > 0.01 && power > 0) {
-      const tq = torqueCurve(this.rpm, eng.torque) * this.throttle * power;
+      const tq = torqueCurve(this.rpm, eng.torque) * this.throttle * power * POWER_BOOST;
       drive = (tq * ratio * FINAL * 0.9) / WHEEL_R;
       const grip = (this.offroad ? 0.5 : 0.8) * G * (TRACTOR_MASS + 0.4 * (M - TRACTOR_MASS));
       drive = Math.min(drive, grip) * (this.gear < 0 ? -1 : 1);
       // power limit (hp)
-      const pmax = eng.hp * 745.7 * power;
+      const pmax = eng.hp * 745.7 * power * POWER_BOOST;
       if (Math.abs(this.v) > 1) drive = clamp(drive, -pmax / Math.abs(this.v), pmax / Math.abs(this.v));
     }
     const grav = -M * G * slope;
@@ -340,7 +345,7 @@ export class Truck {
     if (Math.abs(art) > lim) {
       t.heading = this.heading + Math.sign(art) * lim;
       this.scrape = 1;
-      if (Math.abs(this.v) > 1.5) this.v *= 0.97;
+      if (Math.abs(this.v) > 1.5) this.v *= Math.pow(0.97, (this.stepDt || 1 / 60) * 60);
     }
     t.ax = kx - Math.sin(t.heading) * t.spec.L2;
     t.az = kz - Math.cos(t.heading) * t.spec.L2;
@@ -387,7 +392,7 @@ export class Truck {
       t.ax += nx * depth * 1.1;
       t.az += nz * depth * 1.1;
       this.followTrailer();
-      if (Math.abs(this.v) > 0.5) this.v *= 0.9;
+      if (Math.abs(this.v) > 0.5) this.v *= Math.pow(0.9, (this.stepDt || 1 / 60) * 60);
       this.scrape = Math.max(this.scrape, 0.6);
     }
     const impact = Math.max(0, -vn);

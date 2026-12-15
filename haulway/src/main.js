@@ -96,6 +96,7 @@ const G = {
   fps: { n: 0, t: 0 },
   lastCity: null,
   titleT: 0,
+  fovK: 0,
 };
 let save = null;
 
@@ -884,8 +885,7 @@ function context() {
 }
 
 // ---------- the loop ----------
-let last = performance.now(),
-  acc = 0;
+let last = performance.now();
 const tmpV = new THREE.Vector3(),
   tmpQ = new THREE.Quaternion(),
   tmpE = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -894,6 +894,13 @@ const setText = (id, v) => {
   if (hudCache[id] !== v) {
     hudCache[id] = v;
     $(id).textContent = v;
+  }
+};
+const setW = (id, frac) => {
+  const v = (Math.round(clamp(frac, 0, 1) * 1000) / 10).toFixed(1) + '%';
+  if (hudCache['w.' + id] !== v) {
+    hudCache['w.' + id] = v;
+    $(id).style.width = v;
   }
 };
 const setCls = (id, c, on) => {
@@ -908,7 +915,8 @@ const setCls = (id, c, on) => {
 function loop(now) {
   requestAnimationFrame(loop);
   const raw = (now - last) / 1000;
-  const dt = Math.min(0.05, raw);
+  // up to 0.1 s per frame keeps real time down to 10 fps; longer gaps (a background tab) are skipped
+  const dt = Math.min(0.1, raw);
   last = now;
   input.update(dt);
   const driving = G.state === 'drive';
@@ -1041,10 +1049,10 @@ function setCam(m) {
   G.camYawOff = 0;
 }
 
-const STEP = 1 / 60;
+const MAX_STEP = 1 / 60;
 function simulate(dt) {
   save.time += dt; // one game minute per second
-  acc += dt;
+
   const steerMul = Number(settings.steer);
   const inp = {
     steer: input.analog ? input.steer : input.steer * steerMul,
@@ -1053,13 +1061,10 @@ function simulate(dt) {
     handbrake: input.handbrake,
     analog: input.analog,
   };
-  let n = 0;
-  while (acc >= STEP && n < 5) {
-    truck.update(STEP, inp, world);
-    acc -= STEP;
-    n++;
-  }
-  if (n === 5) acc = 0;
+  // step the truck by exactly this frame's time (split into small steps), so it moves in time with
+  // the frame: fixed 1/60 s steps gave some frames two steps and some none, which looked like judder
+  const n = Math.ceil(dt / MAX_STEP - 1e-6);
+  for (let k = 0; k < n; k++) truck.update(dt / n, inp, world);
   traffic.update(dt, truck, sky.night);
   if (truck.surface && truck.surface.kind === 'road') G.lastEdge = truck.surface.road.edge;
   save.stats.km += 0; // distance is added below
@@ -1151,6 +1156,7 @@ function titleCamera(dt) {
 function driveCamera(dt) {
   const look = input.consumeLook();
   const t = truck;
+  G.fovK = lerp(G.fovK, clamp((t.speedKmh - 20) / 70, 0, 1), 1 - Math.exp(-dt * 1.5));
   if (G.camMode === 1) {
     G.cabYaw = clamp(G.cabYaw - look.x, -2.4, 2.4);
     G.cabPitch = clamp(G.cabPitch - look.y, -0.7, 0.5);
@@ -1161,7 +1167,7 @@ function driveCamera(dt) {
     tmpE.set(G.cabPitch, Math.PI + G.cabYaw + t.steer * 0.35, 0, 'YXZ');
     tmpQ.setFromEuler(tmpE);
     camera.quaternion.copy(root.quaternion).multiply(tmpQ);
-    camera.fov = 72;
+    camera.fov = 72 + G.fovK * 5;
     camera.near = 0.05;
   } else {
     if (look.x || look.y) G.lookIdle = 0;
@@ -1193,7 +1199,7 @@ function driveCamera(dt) {
     cy = Math.max(cy, terrain.height(cx, cz) + 1.5);
     camera.position.set(cx, cy, cz);
     camera.lookAt(px + t.fwdX * 4, py, pz + t.fwdZ * 4);
-    camera.fov = 60;
+    camera.fov = 60 + G.fovK * 9;
     camera.near = 0.3;
   }
   camera.updateProjectionMatrix();
@@ -1240,12 +1246,15 @@ function watchFps(dt) {
   if (G.fps.t < 4) return;
   const rate = G.fps.n / G.fps.t;
   G.fps.n = G.fps.t = 0;
-  G.fps.slow = rate < 30 ? (G.fps.slow || 0) + 1 : 0;
+  // below ~45 fps driving feels laggy: step the resolution (and then shadows) down
+  G.fps.slow = rate < 45 ? (G.fps.slow || 0) + 1 : 0;
   if (G.fps.slow >= 2) {
     G.fps.slow = 0;
     runtimeTier--;
+    if (runtimeTier === 1) sky.setShadowSize(1024);
     if (runtimeTier < 1) sky.setShadows(false);
     resize();
+    if (DEV) console.log('fps', Math.round(rate), '→ graphics tier', runtimeTier);
   }
 }
 
@@ -1261,7 +1270,7 @@ function updateHud(dt) {
   setText('limitNo', String(lim));
   setCls('speed', 'over', kmh > lim + 5);
   setText('gear', t.gear < 0 ? 'R' : t.v === 0 && t.throttle < 0.05 ? 'N' : String(t.gear));
-  $('rpmBar').style.width = clamp((t.rpm - 500) / 1700, 0, 1) * 100 + '%';
+  setW('rpmBar', (t.rpm - 500) / 1700);
   setText('rpmNo', Math.round(t.rpm / 10) * 10 + ' rpm');
   const blink = Math.floor(performance.now() / 385) % 2 === 0;
   setCls('indL', 'on', blink && (t.indicator < 0 || t.hazard));
@@ -1272,15 +1281,15 @@ function updateHud(dt) {
   setCls('pbInd', 'on', t.parking);
   setCls('cruiseInd', 'hidden', !(t.cruise > 0));
   if (t.cruise > 0) setText('cruiseNo', Math.round(t.cruise * 3.6) + '');
-  $('fuelBar').style.width = (t.fuel / TANK) * 100 + '%';
+  setW('fuelBar', t.fuel / TANK);
   setCls('fuelBar', 'low', t.fuel < TANK * 0.15);
-  $('dmgBar').style.width = t.damage * 100 + '%';
+  setW('dmgBar', t.damage);
   setText('money', fmtMoney(save.money));
   setText('clock', fmtClock(save.time));
   setText('dayNo', 'Day ' + (Math.floor(save.time / 1440) + 1));
   const lvl = levelFromXp(save.xp);
   setText('lvlNo', 'Lv ' + lvl);
-  $('xpBar').style.width = ((save.xp - xpForLevel(lvl)) / (xpForLevel(lvl + 1) - xpForLevel(lvl))) * 100 + '%';
+  setW('xpBar', (save.xp - xpForLevel(lvl)) / (xpForLevel(lvl + 1) - xpForLevel(lvl)));
   // job card
   const j = save.job;
   setCls('jobCard', 'hidden', !j);

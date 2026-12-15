@@ -15,6 +15,13 @@ const KEYS = [
   [24, '#050914', '#121a2c', '#8aa0ff', 0.12, 0.28],
 ];
 
+const ZEN = new THREE.Color(),
+  HOR = new THREE.Color(),
+  SUN_C = new THREE.Color(),
+  TMP_C = new THREE.Color(),
+  WHITE = new THREE.Color('#ffffff'),
+  DIR = new THREE.Vector3();
+
 export class Sky {
   constructor(scene, renderer, quality) {
     this.scene = scene;
@@ -77,6 +84,15 @@ export class Sky {
   setShadows(on) {
     this.sun.castShadow = on;
   }
+  setShadowSize(n) {
+    const sh = this.sun.shadow;
+    if (sh.mapSize.x === n) return;
+    sh.mapSize.set(n, n);
+    if (sh.map) {
+      sh.map.dispose();
+      sh.map = null;
+    }
+  }
 
   // minutes since midnight; focus = point the shadow camera follows
   update(minutes, focus, fogFar) {
@@ -86,10 +102,10 @@ export class Sky {
     const a = KEYS[i],
       b = KEYS[i + 1];
     const t = clamp((hour - a[0]) / (b[0] - a[0]), 0, 1);
-    const mix = (ca, cb) => new THREE.Color(ca).lerp(new THREE.Color(cb), t);
-    const zen = mix(a[1], b[1]),
-      hor = mix(a[2], b[2]),
-      sunC = mix(a[3], b[3]);
+    const mix = (out, ca, cb) => out.set(ca).lerp(TMP_C.set(cb), t);
+    const zen = mix(ZEN, a[1], b[1]),
+      hor = mix(HOR, a[2], b[2]),
+      sunC = mix(SUN_C, a[3], b[3]);
     const sunI = lerp(a[4], b[4], t),
       amb = lerp(a[5], b[5], t);
     // sun path: rises in the east (+x) around 6:00, sets in the west at 20:00
@@ -97,11 +113,11 @@ export class Sky {
     const ang = day * Math.PI;
     const up = Math.sin(ang);
     let dir;
-    if (up > -0.05) dir = new THREE.Vector3(Math.cos(ang), Math.max(up, 0.05) * 0.95, 0.35).normalize();
+    if (up > -0.05) dir = DIR.set(Math.cos(ang), Math.max(up, 0.05) * 0.95, 0.35).normalize();
     else {
       // moon: opposite side of the sky
       const nd = ((hour + 24 - 20) % 24) / 10;
-      dir = new THREE.Vector3(-Math.cos(nd * Math.PI), Math.max(0.15, Math.sin(nd * Math.PI)) * 0.9, -0.3).normalize();
+      dir = DIR.set(-Math.cos(nd * Math.PI), Math.max(0.15, Math.sin(nd * Math.PI)) * 0.9, -0.3).normalize();
     }
     this.night = 1 - smoothstep(0.25, 0.9, sunI);
     const u = this.uniforms;
@@ -113,7 +129,7 @@ export class Sky {
     this.sun.color.copy(sunC);
     this.sun.intensity = sunI;
     this.hemi.intensity = amb;
-    this.hemi.color.copy(zen).lerp(new THREE.Color('#ffffff'), 0.5);
+    this.hemi.color.copy(zen).lerp(WHITE, 0.5);
     this.hemi.groundColor.set('#4a4a38').multiplyScalar(0.5 + amb * 0.5);
     this.scene.fog.color.copy(hor);
     this.scene.fog.far = fogFar * (1 - this.night * 0.35);
