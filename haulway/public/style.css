@@ -394,6 +394,27 @@ kbd {
   pointer-events: none;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.15);
 }
+/* while reversing the rear camera sits bottom centre: lift the interaction prompt above it */
+body:not(.touch) #rearcam:not(.hidden) ~ #hud #prompt {
+  bottom: 222px;
+}
+@media (max-width: 1000px) {
+  /* not enough room beside the dashboard and minimap: sit above them */
+  body:not(.touch) #rearcam {
+    width: 300px;
+    height: 170px;
+    bottom: 150px;
+  }
+  body:not(.touch) #rearcam:not(.hidden) ~ #hud #prompt {
+    bottom: 336px;
+  }
+}
+@media (max-width: 1120px) {
+  /* keep toasts clear of the job card and the money box */
+  body:not(.touch) #toasts {
+    top: 124px;
+  }
+}
 #rearcam span {
   position: absolute;
   left: 8px;

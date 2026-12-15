@@ -9,7 +9,7 @@ const WHEEL_R = 0.52;
 const L1 = 3.8; // tractor wheelbase
 const KINGPIN = 0.35; // fifth wheel ahead of the rear axle
 const RATIOS = [14.9, 11.7, 9.0, 7.1, 5.6, 4.4, 3.4, 2.6, 2.0, 1.6, 1.26, 1.0];
-const REVERSE = 12.5;
+const REVERSE = 10.5;
 const FINAL = 2.85;
 const IDLE = 620,
   REDLINE = 2100;
@@ -220,7 +220,7 @@ export class Truck {
     }
     if (input.handbrake) brk = 1;
     // speed limiter
-    const vmax = this.gear < 0 ? 4 : 25;
+    const vmax = this.gear < 0 ? 3.6 : 25;
     if (Math.abs(this.v) > vmax) thr = 0;
     else if (Math.abs(this.v) > vmax - 1) thr *= vmax - Math.abs(this.v);
     this.throttle = lerp(this.throttle, thr, 1 - Math.exp(-dt * 8));
@@ -230,7 +230,8 @@ export class Truck {
     // --- gearbox
     const ratio = this.gear < 0 ? REVERSE : RATIOS[this.gear - 1];
     const wheelRpm = (Math.abs(this.v) / (2 * Math.PI * WHEEL_R)) * 60;
-    let rpm = wheelRpm * ratio * FINAL;
+    const rawRpm = wheelRpm * ratio * FINAL; // engine speed if the clutch were fully engaged
+    let rpm = rawRpm;
     const clutch = rpm < 900;
     if (clutch) rpm = Math.max(rpm, IDLE + this.throttle * 650);
     if (this.shift > 0) {
@@ -239,17 +240,21 @@ export class Truck {
     }
     this.rpm = lerp(this.rpm, clamp(rpm, IDLE - 40, REDLINE + 120), 1 - Math.exp(-dt * 12));
     if (this.gear > 0 && this.shift <= 0) {
-      const up = 1380 + this.throttle * 320,
+      // off the throttle (coasting, braking) hold the gear for engine braking; only shift up near the redline
+      const up = this.throttle < 0.1 ? 1850 : 1380 + this.throttle * 320,
         down = this.throttle > 0.85 ? 1050 : 880;
       if (stopped && this.gear > this.startGear()) this.gear = this.startGear();
-      else if (rpm > up && this.gear < 12 && this.v > 0) {
+      else if (rawRpm > up && this.gear < 12 && this.v > 0 && brk < 0.1) {
         let g = this.gear + 1;
         // skip a gear when lightly loaded
         if (g < 12 && M < 22000 && this.throttle < 0.9 && wheelRpm * RATIOS[g] * FINAL > 1100) g++;
         this.gear = g;
         this.shift = 0.4;
-      } else if (rpm < down && this.gear > 1 && !clutch) {
-        this.gear--;
+      } else if (rawRpm < down && this.gear > 1) {
+        // after hard braking drop several gears at once, to the one that puts the engine back in its band
+        let g = this.gear - 1;
+        while (g > 1 && wheelRpm * RATIOS[g - 1] * FINAL < 1150) g--;
+        this.gear = g;
         this.shift = 0.3;
       }
     }

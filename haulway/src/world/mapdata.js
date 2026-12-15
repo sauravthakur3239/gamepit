@@ -47,7 +47,7 @@ export const NODES = [
     company: 'Marlow Distribution',
     short: 'MD',
     color: '#e0662e',
-    cargo: ['groceries', 'electronics', 'medical', 'furniture'],
+    cargo: ['groceries', 'drinks', 'electronics', 'medical', 'furniture'],
   },
   { id: 4, name: 'Brennan Cross', x: 1250, z: -100, city: false },
   {

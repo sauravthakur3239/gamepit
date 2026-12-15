@@ -216,6 +216,7 @@ function showTitle() {
     ? `Saved career: ${fmtMoney(s.money)} · level ${levelFromXp(s.xp)} · ${s.stats.deliveries} deliveries`
     : '';
   truck.detachTrailer();
+  truck.setCabView(false);
   const home = net.nodes[3].yard;
   placeAtYard(home);
   traffic.clear();
@@ -291,6 +292,7 @@ function startGame(s) {
   truck.yInit = false;
   traffic.clear();
   G.camYaw = truck.heading;
+  truck.setCabView(G.camMode === 1);
   G.state = 'drive';
   G.navTimer = 0;
   G.offers = null;
@@ -469,7 +471,7 @@ function renderYard(tab) {
     $('doFuel').onclick = () => {
       const afford = Math.min(liters, Math.floor(save.money / FUEL_PRICE));
       if (afford <= 0) return toast('Not enough money', 'bad');
-      truck.fuel += afford;
+      truck.fuel = Math.min(TANK, truck.fuel + afford);
       save.money -= Math.round(afford * FUEL_PRICE);
       G.warnedFuel = false;
       sfx('cash');
@@ -668,9 +670,10 @@ function towToRoad() {
   const e = r.edge;
   const i = clamp(r.i, 2, e.n - 3);
   const off = e.lanes[e.lanes.length - 1];
-  const x = e.x[i] - e.tz[i] * off,
-    z = e.z[i] + e.tx[i] * off;
-  truck.place(x, z, Math.atan2(e.tx[i], e.tz[i]));
+  const dir = truck.fwdX * e.tx[i] + truck.fwdZ * e.tz[i] >= 0 ? 1 : -1;
+  const x = e.x[i] - e.tz[i] * off * dir,
+    z = e.z[i] + e.tx[i] * off * dir;
+  truck.place(x, z, Math.atan2(e.tx[i] * dir, e.tz[i] * dir));
   truck.yInit = false;
   save.money -= TOW_PRICE;
   toast(`Towed back to the road (−${fmtMoney(TOW_PRICE)})`, 'bad');
@@ -860,9 +863,9 @@ function navIconSvg(ins) {
 // ---------- interaction prompt ----------
 function context() {
   const slow = Math.abs(truck.v) < 0.8;
-  if (truck.fuel <= 0)
-    return { text: `Out of fuel: call roadside assistance (${fmtMoney(ROADSIDE_PRICE)})`, act: roadside };
   const yard = net.yardAt(truck.x, truck.z, -1);
+  if (truck.fuel <= 0 && !yard)
+    return { text: `Out of fuel: call roadside assistance (${fmtMoney(ROADSIDE_PRICE)})`, act: roadside };
   if (!yard) return null;
   const job = save.job;
   if (job && yard.city === job.to) {
