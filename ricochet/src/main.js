@@ -544,8 +544,14 @@ function finishShot(shot) {
     popup(lines, `+${pts}`);
   }
   updateHud();
-  if (robotsLeft() === 0) setTimeout(() => levelResult(true), 700);
-  else if (G.bullets <= 0) setTimeout(() => levelResult(false), 900);
+  // Show the result after a beat, unless the player restarted or left for the menu in the meantime.
+  const world = G.world;
+  const later = (won, ms) =>
+    setTimeout(() => {
+      if (G.world === world && G.state !== 'menu') levelResult(won);
+    }, ms);
+  if (robotsLeft() === 0) later(true, 700);
+  else if (G.bullets <= 0) later(false, 900);
 }
 
 function popup(lines, pts) {
