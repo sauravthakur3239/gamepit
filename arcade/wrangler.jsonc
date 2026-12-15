@@ -1,0 +1,11 @@
+// Arcade portal. Test locally with `npm run dev`, publish with `npm run deploy`.
+{
+  "name": "arcade",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public" },
+  // One binding per game that reports live rooms (see "live" in public/games.json).
+  // "service" is the game's Worker name.
+  "services": [{ "binding": "JETSTRIKE", "service": "jetstrike" }],
+  "observability": { "enabled": true },
+}

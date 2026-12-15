@@ -1,0 +1,75 @@
+name: Deploy
+
+# Pushing to main deploys every project whose folder changed.
+# Run it by hand from the Actions tab to deploy everything.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      projects: ${{ steps.pick.outputs.projects }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            shared: &shared
+              - package-lock.json
+              - .github/workflows/deploy.yml
+            arcade:
+              - *shared
+              - 'arcade/**'
+            haulway:
+              - *shared
+              - 'haulway/**'
+            ricochet:
+              - *shared
+              - 'ricochet/**'
+      - id: pick
+        env:
+          CHANGED: ${{ steps.filter.outputs.changes }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          if [ "$MANUAL" = "true" ]; then
+            echo 'projects=["arcade","haulway","ricochet"]' >> "$GITHUB_OUTPUT"
+          else
+            echo "projects=$(echo "$CHANGED" | jq -c 'map(select(. != "shared"))')" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy:
+    needs: changes
+    if: needs.changes.outputs.projects != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(needs.changes.outputs.projects) }}
+    name: deploy ${{ matrix.project }}
+    environment:
+      name: production
+      url: https://${{ matrix.project }}.gamepit.workers.dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Deploy to Cloudflare Workers
+        run: npm run deploy -w ${{ matrix.project }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_HIDE_BANNER: 'true'

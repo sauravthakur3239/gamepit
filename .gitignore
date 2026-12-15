@@ -1,0 +1,18 @@
+# Dependencies and build output
+node_modules/
+.wrangler/
+**/public/game.js
+**/public/game.js.map
+
+# Local secrets for `wrangler dev`
+.dev.vars*
+
+# Editor / OS / local tooling
+.claude/
+.vscode/
+.idea/
+.DS_Store
+*.log
+
+# JetStrike lives in this folder locally but is maintained separately
+jetstrike/

@@ -1,0 +1,10 @@
+// Ricochet: a static game, so the Worker only serves files from public/.
+// Test locally with `npm run dev`, publish with `npm run deploy`.
+{
+  "name": "ricochet",
+  "compatibility_date": "2026-12-01",
+  // bundles src/ into public/game.js before every dev/deploy (and on every change during dev)
+  "build": { "command": "node scripts/build.mjs", "watch_dir": "src" },
+  "assets": { "directory": "./public" },
+  "observability": { "enabled": true },
+}

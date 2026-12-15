@@ -1,0 +1,1344 @@
+// Haulway: truck driving sim. Game flow, camera, HUD, yards, jobs and saving.
+import * as THREE from 'three';
+import { makeBaseHeight, Terrain } from './world/terrain.js';
+import { Network } from './world/network.js';
+import { buildRoads, yardBays, yardToWorld } from './world/roads.js';
+import { buildScenery } from './world/scenery.js';
+import { PLAY_HALF } from './world/mapdata.js';
+import { Truck, ENGINES, PAINTS, TANK, TRAILERS } from './truck.js';
+import { Traffic } from './traffic.js';
+import { makeOffers, settle, levelFromXp, xpForLevel } from './jobs.js';
+import { Input } from './input.js';
+import { Sky } from './sky.js';
+import { MapView } from './minimap.js';
+import { unlockAudio, updateAudio, sfx, isMuted, setMuted, getVolume, setVolume } from './audio.js';
+import { clamp, lerp, wrapAngle, fmtMoney, fmtDist, fmtClock, fmtDuration, TAU } from './util.js';
+
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const DEV = params.has('dev');
+const mobile = matchMedia('(pointer: coarse)').matches;
+const SAVE_KEY = 'haulway.save.v1';
+const FUEL_PRICE = 1.45,
+  REPAIR_PRICE = 4500,
+  PAINT_PRICE = 600,
+  TOW_PRICE = 150,
+  ROADSIDE_PRICE = 400;
+
+// ---------- settings ----------
+const settings = Object.assign(
+  { quality: 'auto', draw: '2200', traffic: '1', steer: '1' },
+  JSON.parse(localStorage.getItem('haulway.settings') || '{}'),
+);
+const saveSettings = () => localStorage.setItem('haulway.settings', JSON.stringify(settings));
+const quality = settings.quality === 'auto' ? (mobile ? 0 : 2) : Number(settings.quality);
+let runtimeTier = quality;
+
+// ---------- renderer ----------
+const canvas = $('game');
+const renderer = new THREE.WebGLRenderer({
+  canvas,
+  antialias: !mobile,
+  powerPreference: 'high-performance',
+  preserveDrawingBuffer: DEV,
+});
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 4000);
+const rearCam = new THREE.PerspectiveCamera(75, 16 / 9, 0.2, 500);
+function pixelRatio() {
+  return runtimeTier >= 2
+    ? Math.min(devicePixelRatio, mobile ? 1.5 : 2)
+    : runtimeTier === 1
+      ? Math.min(devicePixelRatio, 1.25)
+      : Math.min(devicePixelRatio, 1) * 0.8;
+}
+function resize() {
+  renderer.setPixelRatio(pixelRatio());
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+document.body.classList.toggle('touch', mobile);
+
+const input = new Input(canvas, $('touch'));
+let world, net, terrain, scen, sky, traffic, truck, mapView;
+
+// ---------- game state ----------
+const G = {
+  state: 'loading',
+  camMode: 0,
+  camYaw: 0,
+  camYawOff: 0,
+  camPitch: 0.3,
+  camZoom: 1,
+  cabYaw: 0,
+  cabPitch: -0.13,
+  lookIdle: 0,
+  route: null,
+  dest: null,
+  navTimer: 0,
+  lastEdge: null,
+  saveTimer: 0,
+  offers: null,
+  offersKey: '',
+  marker: null,
+  warnedFuel: false,
+  warnedLights: -1,
+  ctx: null,
+  mapView: { x: 0, z: 0, scale: 0.12 },
+  lastLimit: 90,
+  fps: { n: 0, t: 0 },
+  lastCity: null,
+  titleT: 0,
+};
+let save = null;
+
+function newSave() {
+  return {
+    v: 1,
+    money: 3000,
+    xp: 0,
+    time: 8 * 60,
+    engine: 0,
+    paint: [PAINTS[0], PAINTS[1], PAINTS[2], PAINTS[4], PAINTS[7]][Math.floor(Math.random() * 5)],
+    fuel: TANK * 0.8,
+    damage: 0,
+    job: null,
+    pos: null,
+    city: 3,
+    salt: 0,
+    stats: { deliveries: 0, km: 0, earned: 0, fines: 0 },
+  };
+}
+function loadSave() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SAVE_KEY));
+    if (s && s.v === 1) return s;
+  } catch {
+    /* no save or unreadable save: start fresh */
+  }
+  return null;
+}
+function writeSave() {
+  if (!save || !truck) return;
+  save.fuel = truck.fuel;
+  save.damage = truck.damage;
+  save.engine = truck.engineIdx;
+  save.paint = truck.paint;
+  save.pos = { x: truck.x, z: truck.z, h: truck.heading, th: truck.trailer ? truck.trailer.heading : null };
+  localStorage.setItem(SAVE_KEY, JSON.stringify(save));
+}
+
+// ---------- boot: build the world ----------
+const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+async function boot() {
+  let tPrev = performance.now();
+  const step = async (text, p) => {
+    if (DEV) console.log('load', text, Math.round(performance.now() - tPrev) + ' ms');
+    $('loadText').textContent = text;
+    $('loadBar').style.width = p + '%';
+    await frame();
+    tPrev = performance.now();
+  };
+  await step('Surveying the land…', 5);
+  const base = makeBaseHeight();
+  await step('Laying the roads…', 15);
+  net = new Network(base);
+  await step('Shaping the hills…', 30);
+  terrain = new Terrain(base, net, quality);
+  scene.add(terrain.mesh);
+  await step('Painting the lines…', 55);
+  buildRoads(net, scene);
+  await step('Planting trees and building towns…', 65);
+  scen = buildScenery(net, terrain, scene, quality);
+  await step('Opening the freight yards…', 90);
+  world = {
+    net,
+    terrain,
+    colliders: scen.colliders,
+    playHalf: PLAY_HALF,
+    heightAt(x, z) {
+      const s = net.surface(x, z);
+      return s.y ?? terrain.height(x, z);
+    },
+    surfaceAt(x, z) {
+      return net.surface(x, z);
+    },
+  };
+  sky = new Sky(scene, renderer, quality);
+  sky.setShadows(quality > 0);
+  traffic = new Traffic(scene, net, quality);
+  traffic.target = Math.round(traffic.target * Number(settings.traffic));
+  mapView = new MapView(net);
+  truck = new Truck(scene, {});
+  scene.add(new THREE.AmbientLight('#ffffff', 0.08));
+  await step('Ready', 100);
+  if (DEV)
+    window.H = {
+      G,
+      net,
+      truck,
+      traffic,
+      scene,
+      camera,
+      terrain,
+      world,
+      scen,
+      save: () => save,
+      renderer,
+      startGame,
+      teleport,
+    };
+  showTitle();
+  requestAnimationFrame(loop);
+}
+
+// ---------- screens ----------
+function show(id) {
+  for (const s of document.querySelectorAll('.screen')) s.classList.add('hidden');
+  if (id) $(id).classList.remove('hidden');
+}
+let backTo = null;
+function showTitle() {
+  G.state = 'title';
+  show('title');
+  $('hud').classList.add('hidden');
+  $('touch').classList.add('hidden');
+  const s = loadSave();
+  $('continueBtn').classList.toggle('hidden', !s);
+  $('saveInfo').textContent = s
+    ? `Saved career: ${fmtMoney(s.money)} · level ${levelFromXp(s.xp)} · ${s.stats.deliveries} deliveries`
+    : '';
+  truck.detachTrailer();
+  const home = net.nodes[3].yard;
+  placeAtYard(home);
+  traffic.clear();
+}
+$('continueBtn').onclick = () => {
+  unlockAudio();
+  startGame(loadSave());
+};
+$('newBtn').onclick = () => {
+  unlockAudio();
+  if (loadSave() && !confirm('Start a new career? Your saved progress will be lost.')) return;
+  startGame(newSave());
+};
+$('helpBtn').onclick = () => {
+  backTo = 'title';
+  show('help');
+};
+$('settingsBtn').onclick = () => {
+  backTo = 'title';
+  openSettings();
+};
+for (const b of document.querySelectorAll('.back'))
+  b.onclick = () => (backTo === 'pause' ? show('pause') : show(backTo || 'title'));
+
+function openSettings() {
+  $('setQuality').value = settings.quality;
+  $('setDraw').value = settings.draw;
+  $('setTraffic').value = settings.traffic;
+  $('setSteer').value = settings.steer;
+  $('setVolume').value = getVolume();
+  show('settings');
+}
+$('setQuality').onchange = (e) => {
+  settings.quality = e.target.value;
+  saveSettings();
+};
+$('setDraw').onchange = (e) => {
+  settings.draw = e.target.value;
+  saveSettings();
+};
+$('setTraffic').onchange = (e) => {
+  settings.traffic = e.target.value;
+  saveSettings();
+  traffic.target = Math.round([14, 24, 34][quality] * Number(settings.traffic));
+};
+$('setSteer').onchange = (e) => {
+  settings.steer = e.target.value;
+  saveSettings();
+};
+$('setVolume').oninput = (e) => setVolume(Number(e.target.value));
+
+function startGame(s) {
+  save = s;
+  truck.engineIdx = s.engine;
+  truck.setPaint(s.paint);
+  truck.fuel = s.fuel;
+  truck.damage = s.damage;
+  truck.detachTrailer();
+  clearMarker();
+  if (s.job) truck.attachTrailer(s.job);
+  if (s.pos) {
+    truck.place(s.pos.x, s.pos.z, s.pos.h);
+    if (truck.trailer && s.pos.th != null) {
+      const t = truck.trailer;
+      t.heading = s.pos.th;
+      const kx = truck.x + truck.fwdX * 0.35,
+        kz = truck.z + truck.fwdZ * 0.35;
+      t.ax = kx - Math.sin(t.heading) * t.spec.L2;
+      t.az = kz - Math.cos(t.heading) * t.spec.L2;
+    }
+  } else placeAtYard(net.nodes[s.city].yard);
+  if (s.job) makeMarker(s.job);
+  truck.yInit = false;
+  traffic.clear();
+  G.camYaw = truck.heading;
+  G.state = 'drive';
+  G.navTimer = 0;
+  G.offers = null;
+  show(null);
+  $('hud').classList.remove('hidden');
+  $('touch').classList.toggle('hidden', !mobile);
+  if (!s.job && s.stats.deliveries === 0) {
+    toast('Welcome! Stop in the yard and press F to pick your first job.', 'good', 7000);
+  }
+}
+
+function placeAtYard(yard) {
+  const p = yardToWorld(yard, -6, -yard.hd + 18);
+  truck.place(p.x, p.z, Math.atan2(-yard.ux, -yard.uz));
+  truck.yInit = false;
+}
+
+// ---------- toasts / fade ----------
+function toast(text, kind = '', ms = 3500) {
+  const box = $('toasts');
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind;
+  el.textContent = text;
+  box.appendChild(el);
+  while (box.children.length > 4) box.firstChild.remove();
+  setTimeout(() => el.remove(), ms);
+}
+function fadeDo(fn) {
+  $('fade').classList.add('on');
+  setTimeout(() => {
+    fn();
+    setTimeout(() => $('fade').classList.remove('on'), 120);
+  }, 380);
+}
+function flash() {
+  const f = $('fade');
+  f.style.transition = 'none';
+  f.style.background = '#fff';
+  f.style.opacity = '0.8';
+  requestAnimationFrame(() => {
+    f.style.transition = 'opacity 0.5s';
+    f.style.opacity = '';
+    setTimeout(() => {
+      f.style.background = '';
+      f.style.transition = '';
+    }, 600);
+  });
+}
+
+// ---------- destination marker ----------
+function makeMarker(job) {
+  clearMarker();
+  const yard = net.nodes[job.to].yard;
+  const bay = yardBays(yard)[job.bay];
+  const g = new THREE.Group();
+  const c = yardToWorld(yard, bay.lx, bay.lz);
+  const mat = new THREE.MeshBasicMaterial({ color: '#7dff5a', transparent: true, opacity: 0.35, depthWrite: false });
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(bay.w, bay.l).rotateX(-Math.PI / 2), mat);
+  plane.position.set(c.x, yard.y + 0.2, c.z);
+  plane.rotation.y = Math.atan2(yard.ux, yard.uz);
+  const beam = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.2, 1.2, 120, 12, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: '#9dff6a',
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  beam.position.set(c.x, yard.y + 60, c.z);
+  g.add(plane, beam);
+  scene.add(g);
+  G.marker = { group: g, mat, beam };
+}
+function clearMarker() {
+  if (!G.marker) return;
+  scene.remove(G.marker.group);
+  G.marker = null;
+}
+
+// ---------- yard menu ----------
+function routeLen(a, b) {
+  const r = net.shortest([[a, 0]], b);
+  return r ? r.cost : 99999;
+}
+function offersFor(cityId) {
+  const key = cityId + ':' + Math.floor(save.time / 360) + ':' + save.salt + ':' + levelFromXp(save.xp);
+  if (G.offersKey !== key) {
+    G.offers = makeOffers(net, cityId, save.time, save.salt, routeLen, levelFromXp(save.xp));
+    G.offersKey = key;
+  }
+  return G.offers;
+}
+let yardNode = null;
+function openYard(yard) {
+  yardNode = yard;
+  G.state = 'yard';
+  const city = net.nodes[yard.city];
+  save.city = city.id;
+  $('yardName').textContent = city.company;
+  $('yardSub').textContent = `${city.name} freight yard`;
+  renderYard('jobs');
+  show('yard');
+  sfx('click');
+}
+for (const b of document.querySelectorAll('.tabs button'))
+  b.onclick = () => {
+    renderYard(b.dataset.tab);
+    sfx('click');
+  };
+$('yardClose').onclick = closeYard;
+function closeYard() {
+  show(null);
+  G.state = 'drive';
+  writeSave();
+}
+
+function tagHtml(o) {
+  const t = [];
+  t.push(`<span class="tagc">${o.weight} t</span>`);
+  t.push(
+    `<span class="tagc">${{ box: 'Box trailer', reefer: 'Refrigerated', tanker: 'Tanker', flatbed: 'Flatbed', container: 'Container' }[o.trailer]}</span>`,
+  );
+  if (o.fragile) t.push('<span class="tagc warn">Fragile</span>');
+  if (o.urgent) t.push('<span class="tagc red">Urgent</span>');
+  if (o.heavy) t.push('<span class="tagc warn">Heavy</span>');
+  return t.join('');
+}
+function renderYard(tab) {
+  for (const b of document.querySelectorAll('.tabs button')) b.classList.toggle('on', b.dataset.tab === tab);
+  for (const id of ['jobs', 'services', 'garage']) $('tab-' + id).classList.toggle('hidden', id !== tab);
+  $('yardMoney').textContent = fmtMoney(save.money);
+  const level = levelFromXp(save.xp);
+  const city = net.nodes[yardNode.city];
+  if (tab === 'jobs') {
+    const el = $('tab-jobs');
+    if (save.job) {
+      const j = save.job;
+      el.innerHTML = `<div class="job"><div><div class="j-cargo">Current job: ${j.cargoName} → ${net.nodes[j.to].name}</div>
+        <div class="j-meta">${j.toCompany} · due ${dayClock(j.deadline)}</div><div class="tags">${tagHtml(j)}</div></div>
+        <div><div class="j-pay">${fmtMoney(j.pay)}</div><button class="small" id="cancelJob">Abandon (−${fmtMoney(abandonCost())})</button></div></div>
+        <p class="muted">Deliver this load before taking another.</p>`;
+      $('cancelJob').onclick = () => {
+        abandonJob();
+        renderYard('jobs');
+      };
+      return;
+    }
+    el.innerHTML = '';
+    for (const o of offersFor(city.id)) {
+      const locked = o.level > level;
+      const d = document.createElement('div');
+      d.className = 'job' + (locked ? ' locked' : '');
+      const dest = net.nodes[o.to];
+      d.innerHTML = `<div><div class="j-cargo">${o.cargoName}</div>
+        <div class="j-meta">to <b>${dest.name}</b> · ${o.toCompany} · ${fmtDist(o.dist)} · time ${fmtDuration(o.minutes)}</div>
+        <div class="tags">${tagHtml(o)}</div></div>
+        <div><div class="j-pay">${fmtMoney(o.pay)}</div>${locked ? `<div class="j-meta">Needs level ${o.level}</div>` : '<button class="small">Take job</button>'}</div>`;
+      if (!locked) d.querySelector('button').onclick = () => acceptJob(o);
+      el.appendChild(d);
+    }
+  } else if (tab === 'services') {
+    const el = $('tab-services');
+    const liters = Math.round(TANK - truck.fuel);
+    const fuelCost = Math.round(liters * FUEL_PRICE);
+    const rep = Math.round(truck.damage * REPAIR_PRICE);
+    el.innerHTML = `
+      <div class="svc"><div><b>Diesel</b> <span class="muted">€${FUEL_PRICE.toFixed(2)} per litre</span>
+        <div class="muted">${Math.round(truck.fuel)} / ${TANK} L</div><div class="bar"><i style="width:${(truck.fuel / TANK) * 100}%"></i></div></div>
+        <button class="small" id="doFuel" ${liters < 1 ? 'disabled' : ''}>Fill up · ${fmtMoney(fuelCost)}</button></div>
+      <div class="svc"><div><b>Workshop</b><div class="muted">Truck wear ${Math.round(truck.damage * 100)}%${truck.damage > 0.5 ? ' (engine power reduced)' : ''}</div>
+        <div class="bar dmg"><i style="width:${truck.damage * 100}%"></i></div></div>
+        <button class="small" id="doRepair" ${rep < 1 ? 'disabled' : ''}>Repair · ${fmtMoney(rep)}</button></div>
+      <div class="svc"><div><b>Career</b><div class="muted">${save.stats.deliveries} deliveries · ${fmtDist(save.stats.km * 1000)} driven · ${fmtMoney(save.stats.earned)} earned · ${fmtMoney(save.stats.fines)} in fines</div></div></div>`;
+    $('doFuel').onclick = () => {
+      const afford = Math.min(liters, Math.floor(save.money / FUEL_PRICE));
+      if (afford <= 0) return toast('Not enough money', 'bad');
+      truck.fuel += afford;
+      save.money -= Math.round(afford * FUEL_PRICE);
+      G.warnedFuel = false;
+      sfx('cash');
+      renderYard('services');
+    };
+    $('doRepair').onclick = () => {
+      if (save.money < rep) return toast('Not enough money for a full repair', 'bad');
+      save.money -= rep;
+      truck.damage = 0;
+      sfx('cash');
+      renderYard('services');
+    };
+  } else {
+    const el = $('tab-garage');
+    el.innerHTML = '<h3>Engine</h3>';
+    ENGINES.forEach((e, i) => {
+      const d = document.createElement('div');
+      d.className = 'svc';
+      const owned = i <= (save.engineOwned ?? save.engine);
+      d.innerHTML =
+        `<div><b>${e.name}</b><div class="muted">${e.hp} hp · ${e.torque} Nm</div></div>` +
+        (i === truck.engineIdx
+          ? '<span class="tagc">Fitted</span>'
+          : owned
+            ? '<button class="small">Fit</button>'
+            : `<button class="small">Buy · ${fmtMoney(e.price)}</button>`);
+      const b = d.querySelector('button');
+      if (b)
+        b.onclick = () => {
+          if (!owned) {
+            if (save.money < e.price) return toast('Not enough money', 'bad');
+            save.money -= e.price;
+            save.engineOwned = i;
+            sfx('cash');
+          }
+          truck.engineIdx = i;
+          save.engine = i;
+          renderYard('garage');
+        };
+      el.appendChild(d);
+    });
+    const h = document.createElement('h3');
+    h.textContent = `Paint (${fmtMoney(PAINT_PRICE)})`;
+    el.appendChild(h);
+    const p = document.createElement('div');
+    p.className = 'paints';
+    for (const c of PAINTS) {
+      const b = document.createElement('button');
+      b.style.background = c;
+      b.classList.toggle('on', c === truck.paint);
+      b.onclick = () => {
+        if (c === truck.paint) return;
+        if (save.money < PAINT_PRICE) return toast('Not enough money', 'bad');
+        save.money -= PAINT_PRICE;
+        truck.setPaint(c);
+        save.paint = c;
+        sfx('cash');
+        renderYard('garage');
+      };
+      p.appendChild(b);
+    }
+    el.appendChild(p);
+  }
+}
+function dayClock(min) {
+  return `day ${Math.floor(min / 1440) + 1}, ${fmtClock(min)}`;
+}
+
+function acceptJob(o) {
+  if (save.job) return;
+  const job = { ...o, accepted: save.time, deadline: save.time + o.minutes, cargoDamage: 0 };
+  save.job = job;
+  show(null);
+  G.state = 'drive';
+  fadeDo(() => {
+    truck.attachTrailer(job);
+    placeAtYard(net.nodes[o.from].yard);
+    makeMarker(job);
+    G.navTimer = 0;
+    sfx('hitch');
+  });
+  toast(`Trailer hitched: ${job.cargoName}, ${job.weight} t → ${net.nodes[job.to].name}`, 'good', 5000);
+  sfx('job');
+  writeSave();
+}
+function abandonCost() {
+  return save.job ? Math.round(save.job.pay * 0.25) : 0;
+}
+function abandonJob() {
+  if (!save.job) return;
+  save.money -= abandonCost();
+  save.job = null;
+  truck.detachTrailer();
+  clearMarker();
+  G.navTimer = 0;
+  toast('Job abandoned', 'bad');
+  writeSave();
+}
+
+function trailerInBay(yard, job) {
+  const t = truck.trailer;
+  if (!t) return false;
+  const bay = yardBays(yard)[job.bay];
+  const fx = Math.sin(t.heading),
+    fz = Math.cos(t.heading),
+    rx = -fz,
+    rz = fx;
+  const kx = truck.x + truck.fwdX * 0.35,
+    kz = truck.z + truck.fwdZ * 0.35;
+  const L = t.spec.length;
+  for (const a of [1.3, 1.3 - L])
+    for (const s of [-1.28, 1.28]) {
+      const x = kx + fx * a + rx * s,
+        z = kz + fz * a + rz * s;
+      const lx = (x - yard.cx) * yard.vx + (z - yard.cz) * yard.vz,
+        lz = (x - yard.cx) * yard.ux + (z - yard.cz) * yard.uz;
+      if (Math.abs(lx - bay.lx) > bay.w / 2 + 0.45 || Math.abs(lz - bay.lz) > bay.l / 2 + 1.0) return false;
+    }
+  return true;
+}
+
+function deliver(perfect) {
+  const job = save.job;
+  const res = settle(job, save.time, perfect);
+  const before = levelFromXp(save.xp);
+  save.money += res.total;
+  save.xp += res.xp;
+  save.stats.deliveries++;
+  save.stats.earned += res.total;
+  save.job = null;
+  save.salt++;
+  save.city = job.to;
+  G.offers = null;
+  clearMarker();
+  truck.detachTrailer();
+  G.navTimer = 0;
+  sfx('cash');
+  $('resTitle').textContent = res.late ? 'Delivered (late)' : 'Delivered!';
+  $('resSub').textContent = `${job.cargoName} · ${net.nodes[job.from].name} → ${net.nodes[job.to].name}`;
+  $('resLines').innerHTML =
+    res.lines.map(([k, v]) => `<tr><td>${k}</td><td class="${v < 0 ? 'neg' : ''}">${fmtMoney(v)}</td></tr>`).join('') +
+    `<tr class="total"><td>Total</td><td>${fmtMoney(res.total)}</td></tr>`;
+  const after = levelFromXp(save.xp);
+  $('resXp').textContent = `+${res.xp} XP` + (after > before ? ` · Level up! You are now level ${after}` : '');
+  G.state = 'result';
+  show('result');
+  writeSave();
+}
+$('resOk').onclick = () => {
+  show(null);
+  G.state = 'drive';
+};
+
+// ---------- pause / map ----------
+function pause() {
+  G.state = 'pause';
+  $('pAbandon').classList.toggle('hidden', !save.job);
+  $('pAbandon').textContent = `Abandon job (−${fmtMoney(abandonCost())})`;
+  $('pSound').textContent = 'Sound: ' + (isMuted() ? 'off' : 'on');
+  show('pause');
+}
+$('pauseBtn').onclick = pause;
+$('resumeBtn').onclick = () => {
+  show(null);
+  G.state = 'drive';
+};
+$('pHelp').onclick = () => {
+  backTo = 'pause';
+  show('help');
+};
+$('pSettings').onclick = () => {
+  backTo = 'pause';
+  openSettings();
+};
+$('pSound').onclick = () => {
+  setMuted(!isMuted());
+  $('pSound').textContent = 'Sound: ' + (isMuted() ? 'off' : 'on');
+};
+$('pAbandon').onclick = () => {
+  abandonJob();
+  show(null);
+  G.state = 'drive';
+};
+$('pTitle').onclick = () => {
+  writeSave();
+  showTitle();
+};
+$('pReset').onclick = () => {
+  show(null);
+  G.state = 'drive';
+  fadeDo(() => towToRoad());
+};
+function towToRoad() {
+  const r = net.nearestRoad(truck.x, truck.z, 3000);
+  if (!r) return;
+  const e = r.edge;
+  const i = clamp(r.i, 2, e.n - 3);
+  const off = e.lanes[e.lanes.length - 1];
+  const x = e.x[i] - e.tz[i] * off,
+    z = e.z[i] + e.tx[i] * off;
+  truck.place(x, z, Math.atan2(e.tx[i], e.tz[i]));
+  truck.yInit = false;
+  save.money -= TOW_PRICE;
+  toast(`Towed back to the road (−${fmtMoney(TOW_PRICE)})`, 'bad');
+}
+function roadside() {
+  fadeDo(() => {
+    let best = null,
+      bd = Infinity;
+    for (const n of net.nodes)
+      if (n.kind === 'yard') {
+        const d = Math.hypot(n.x - truck.x, n.z - truck.z);
+        if (d < bd) {
+          bd = d;
+          best = n;
+        }
+      }
+    placeAtYard(best);
+    truck.fuel = Math.max(truck.fuel, 120);
+    save.money -= ROADSIDE_PRICE;
+    toast(
+      `Roadside assistance brought you to ${net.nodes[best.city].name} (−${fmtMoney(ROADSIDE_PRICE)})`,
+      'bad',
+      5000,
+    );
+  });
+}
+
+function openMap() {
+  G.state = 'map';
+  show('mapScreen');
+  const c = $('bigmap');
+  c.width = innerWidth * Math.min(devicePixelRatio, 2);
+  c.height = innerHeight * Math.min(devicePixelRatio, 2);
+  G.mapView.x = -100;
+  G.mapView.z = 0;
+  G.mapView.scale = Math.min(c.width, c.height) / 5900;
+  drawBigMap();
+}
+function drawBigMap() {
+  const c = $('bigmap'),
+    ctx = c.getContext('2d');
+  mapView.drawFull(ctx, c.width, c.height, G.mapView, truck, G.route, G.dest);
+  const j = save.job;
+  $('mapInfo').innerHTML = j
+    ? `<b>${j.cargoName}</b> (${j.weight} t)<br>${net.nodes[j.from].name} → <b>${net.nodes[j.to].name}</b><br><span class="muted">${j.toCompany}<br>Due ${dayClock(j.deadline)}</span>`
+    : 'No job. Freight yards are in every town (company names in orange).';
+}
+{
+  const c = $('bigmap');
+  let drag = null;
+  c.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY };
+    c.setPointerCapture(e.pointerId);
+  });
+  c.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const k = Math.min(devicePixelRatio, 2) / G.mapView.scale;
+    G.mapView.x -= (e.clientX - drag.x) * k;
+    G.mapView.z -= (e.clientY - drag.y) * k;
+    drag = { x: e.clientX, y: e.clientY };
+    drawBigMap();
+  });
+  c.addEventListener('pointerup', () => {
+    drag = null;
+  });
+  c.addEventListener(
+    'wheel',
+    (e) => {
+      G.mapView.scale = clamp(G.mapView.scale * (e.deltaY > 0 ? 0.85 : 1.18), 0.05, 1.5);
+      drawBigMap();
+      e.preventDefault();
+    },
+    { passive: false },
+  );
+}
+$('mapClose').onclick = () => {
+  show(null);
+  G.state = 'drive';
+};
+
+// ---------- navigation ----------
+function nearestYard() {
+  let best = null,
+    bd = Infinity;
+  for (const n of net.nodes)
+    if (n.kind === 'yard') {
+      const d = Math.hypot(n.cx - truck.x, n.cz - truck.z);
+      if (d < bd) {
+        bd = d;
+        best = n;
+      }
+    }
+  return best;
+}
+function updateNav() {
+  const dest = save.job ? net.nodes[save.job.to].yard : nearestYard();
+  G.dest = { x: dest.cx, z: dest.cz, node: dest };
+  const r = net.route(truck.x, truck.z, truck.heading, dest.id);
+  G.route = r;
+  if (!r) return;
+  // polyline for the map
+  const line = [];
+  const st = r.start;
+  if (st.edge) {
+    const e = st.edge,
+      toB = st.toward === e.b;
+    const pi = net.pointAt(e, st.s).i;
+    line.push(truck.x, truck.z);
+    if (toB) for (let i = pi + 1; i < e.n; i += 3) line.push(e.x[i], e.z[i]);
+    else for (let i = pi; i >= 0; i -= 3) line.push(e.x[i], e.z[i]);
+  } else line.push(truck.x, truck.z);
+  for (let k = 0; k < r.edges.length; k++) {
+    const e = r.edges[k],
+      from = r.nodes[k];
+    const n0 = net.nodes[from];
+    if (n0.kind === 'ring') line.push(n0.x, n0.z);
+    if (e.a === from) for (let i = 0; i < e.n; i += 3) line.push(e.x[i], e.z[i]);
+    else for (let i = e.n - 1; i >= 0; i -= 3) line.push(e.x[i], e.z[i]);
+  }
+  line.push(dest.cx, dest.cz);
+  r.line = line;
+  let rem = 0;
+  for (let i = 2; i < line.length; i += 2) rem += Math.hypot(line[i] - line[i - 2], line[i + 1] - line[i - 1]);
+  r.remaining = rem;
+}
+function navInstruction() {
+  const r = G.route;
+  if (!r) return null;
+  const st = r.start;
+  const dest = G.dest.node;
+  if (st.node && st.node.kind === 'yard') {
+    if (st.node === dest)
+      return {
+        dist: 0,
+        text: save.job ? 'Park the trailer in the green bay' : 'Stop and press F for the freight market',
+        turn: null,
+        arrive: true,
+      };
+    return { dist: 0, text: 'Drive out of the yard', turn: Math.PI };
+  }
+  const name = (n) => (n.kind === 'yard' ? net.nodes[n.city].company : n.name);
+  if (st.node && st.node.kind === 'ring') {
+    const out = r.edges[0];
+    const ex = G.lastEdge && out ? net.exitNumber(st.node, G.lastEdge, out) : null;
+    const next = net.nodes[r.nodes[1]];
+    return {
+      dist: 0,
+      text: ex ? `Take exit ${ex.num} → ${name(next)}` : `Exit towards ${name(next)}`,
+      turn: ex ? ex.turn : Math.PI,
+      num: ex && ex.num,
+    };
+  }
+  const e = st.edge;
+  const node = net.nodes[r.nodes[0]];
+  const dist = st.toward === e.b ? e.len - st.s : st.s;
+  const along = truck.fwdX * e.tx[net.pointAt(e, st.s).i] + truck.fwdZ * e.tz[net.pointAt(e, st.s).i];
+  if ((st.toward === e.b && along < -0.3) || (st.toward === e.a && along > 0.3))
+    return { dist: 0, text: 'Turn around when possible', turn: 2 * Math.PI, uturn: true };
+  if (node.kind === 'yard') return { dist, text: `Arrive at ${name(node)}`, turn: Math.PI, arrive: true };
+  const out = r.edges[0];
+  if (!out) return { dist, text: `Arrive at ${name(node)}`, turn: Math.PI };
+  const ex = net.exitNumber(node, e, out);
+  const next = net.nodes[r.nodes[1]];
+  return { dist, text: `Roundabout: take exit ${ex.num} → ${name(next)}`, turn: ex.turn, num: ex.num };
+}
+function navIconSvg(ins) {
+  if (ins.arrive)
+    return `<svg viewBox="-20 -20 40 40"><circle r="15" fill="#ffb02e"/><path d="M-3 -9v18M-3 -9l11 4-11 4" stroke="#1a1206" stroke-width="3" fill="#1a1206"/></svg>`;
+  if (ins.uturn)
+    return `<svg viewBox="-20 -20 40 40"><path d="M6 16V-2a8 8 0 0 0-16 0v6" stroke="#ffb02e" stroke-width="4.5" fill="none"/><path d="M-15 2l5 9 5-9z" fill="#ffb02e"/></svg>`;
+  const t = ins.turn ?? Math.PI;
+  const ex = Math.sin(t),
+    ey = Math.cos(t);
+  const ax = ex * 18,
+    ay = ey * 18,
+    bx = ex * 8,
+    by = ey * 8;
+  const px = -ey,
+    py = ex;
+  return `<svg viewBox="-20 -20 40 40"><circle r="8" stroke="#fff" stroke-width="3.5" fill="none" opacity=".55"/>
+    <path d="M0 20V8" stroke="#fff" stroke-width="4.5" opacity=".55"/>
+    <path d="M${bx} ${by}L${ax * 0.78} ${ay * 0.78}" stroke="#ffb02e" stroke-width="4.5"/>
+    <path d="M${ax} ${ay}L${ax * 0.6 + px * 5} ${ay * 0.6 + py * 5}L${ax * 0.6 - px * 5} ${ay * 0.6 - py * 5}z" fill="#ffb02e"/>
+    ${ins.num ? `<text x="0" y="3.5" font-size="10" font-weight="800" fill="#fff" text-anchor="middle">${ins.num}</text>` : ''}</svg>`;
+}
+
+// ---------- interaction prompt ----------
+function context() {
+  const slow = Math.abs(truck.v) < 0.8;
+  if (truck.fuel <= 0)
+    return { text: `Out of fuel: call roadside assistance (${fmtMoney(ROADSIDE_PRICE)})`, act: roadside };
+  const yard = net.yardAt(truck.x, truck.z, -1);
+  if (!yard) return null;
+  const job = save.job;
+  if (job && yard.city === job.to) {
+    if (!net.yardAt(truck.trailer.ax, truck.trailer.az, 0))
+      return { text: 'Bring the trailer into the yard', act: null };
+    if (!slow) return { text: 'Stop to deliver', act: null };
+    const perfect = trailerInBay(yard, job);
+    return {
+      text: perfect ? 'Deliver: perfect parking, +10% bonus!' : 'Deliver here, or back into the green bay for +10%',
+      act: () => deliver(perfect),
+      perfect,
+    };
+  }
+  if (!slow) return { text: 'Stop to open the yard menu', act: null };
+  return { text: `${net.nodes[yard.city].company}: jobs, fuel and garage`, act: () => openYard(yard) };
+}
+
+// ---------- the loop ----------
+let last = performance.now(),
+  acc = 0;
+const tmpV = new THREE.Vector3(),
+  tmpQ = new THREE.Quaternion(),
+  tmpE = new THREE.Euler(0, 0, 0, 'YXZ');
+const hudCache = {};
+const setText = (id, v) => {
+  if (hudCache[id] !== v) {
+    hudCache[id] = v;
+    $(id).textContent = v;
+  }
+};
+const setCls = (id, c, on) => {
+  on = !!on;
+  const k = id + '.' + c;
+  if (hudCache[k] !== on) {
+    hudCache[k] = on;
+    $(id).classList.toggle(c, on);
+  }
+};
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  const raw = (now - last) / 1000;
+  const dt = Math.min(0.05, raw);
+  last = now;
+  input.update(dt);
+  const driving = G.state === 'drive';
+  input.enabled = driving;
+
+  if (G.state === 'title') titleCamera(dt);
+  if (driving || G.state === 'map' || G.state === 'pause' || G.state === 'yard' || G.state === 'result') {
+    handleActions();
+    if (driving) simulate(dt);
+    driveCamera(dt);
+  }
+  // world animation
+  const nightK = sky.update(
+    save ? save.time % 1440 : 9.5 * 60,
+    truck ? tmpV.set(truck.x, truck.y, truck.z) : tmpV.set(0, 0, 0),
+    Number(settings.draw),
+  );
+  camera.far = Number(settings.draw) + 600;
+  camera.updateProjectionMatrix();
+  for (const e of scen.emissive) e.mat.emissiveIntensity = e.max * nightK;
+  for (const t of scen.turbines) t.rotor.rotation.z += t.speed * dt;
+  G.tileTimer = (G.tileTimer || 0) - dt;
+  if (G.tileTimer <= 0) {
+    G.tileTimer = 0.4;
+    const fx = G.state === 'title' ? camera.position.x : truck.x,
+      fz = G.state === 'title' ? camera.position.z : truck.z;
+    const far = Math.min(1500, Number(settings.draw) * 0.6) + 360,
+      shadow = runtimeTier > 0 ? 420 : 0;
+    for (const t of scen.treeTiles) {
+      const d = Math.hypot(t.x - fx, t.z - fz);
+      t.mesh.visible = d < far;
+      t.mesh.castShadow = d < shadow;
+    }
+  }
+  if (G.marker) {
+    G.marker.mat.opacity = 0.25 + Math.sin(now / 300) * 0.1 + (G.ctx && G.ctx.perfect ? 0.3 : 0);
+    G.marker.mat.color.set(G.ctx && G.ctx.perfect ? '#3bff3b' : '#7dff5a');
+  }
+  truck.render(dt, nightK);
+  if (G.state !== 'title' && G.state !== 'loading') {
+    traffic.draw(nightK);
+    updateHud(dt);
+  }
+  updateAudio(dt, {
+    running: G.state !== 'loading' && truck.fuel > 0,
+    rpm: truck.rpm,
+    throttle: G.state === 'drive' ? truck.throttle : 0,
+    speed: Math.abs(truck.v),
+    offroad: truck.offroad,
+    scrape: truck.scrape,
+    horn: driving && input.horn,
+    reversing: truck.gear < 0 && G.state === 'drive',
+    inCab: G.camMode === 1,
+  });
+  render();
+  watchFps(raw);
+}
+
+function handleActions() {
+  if (G.state === 'map') {
+    if (input.take('map') || input.take('pause')) {
+      show(null);
+      G.state = 'drive';
+    }
+    return;
+  }
+  if (G.state === 'pause') {
+    if (input.take('pause')) {
+      show(null);
+      G.state = 'drive';
+    }
+    input.clearActions();
+    return;
+  }
+  if (G.state === 'yard') {
+    if (input.take('pause')) closeYard();
+    input.clearActions();
+    return;
+  }
+  if (G.state === 'result') {
+    if (input.take('interact') || input.take('pause')) {
+      show(null);
+      G.state = 'drive';
+    }
+    input.clearActions();
+    return;
+  }
+  if (input.take('pause')) return pause();
+  if (input.take('map')) return openMap();
+  if (input.take('camera')) setCam((G.camMode + 1) % 3);
+  if (input.take('cam1')) setCam(0);
+  if (input.take('cam2')) setCam(1);
+  if (input.take('cam3')) setCam(2);
+  if (input.take('lights')) {
+    truck.lights = !truck.lights;
+    sfx('click');
+  }
+  if (input.take('indL')) {
+    truck.indicator = truck.indicator === -1 ? 0 : -1;
+    truck.hazard = false;
+  }
+  if (input.take('indR')) {
+    truck.indicator = truck.indicator === 1 ? 0 : 1;
+    truck.hazard = false;
+  }
+  if (input.take('hazard')) {
+    truck.hazard = !truck.hazard;
+    truck.indicator = 0;
+  }
+  if (input.take('cruise')) {
+    if (truck.cruise > 0) {
+      truck.cruise = 0;
+      toast('Cruise control off');
+    } else if (truck.v > 8) {
+      truck.cruise = Math.round(truck.v * 3.6) / 3.6;
+      toast(`Cruise control: ${Math.round(truck.cruise * 3.6)} km/h`);
+    } else toast('Cruise control works above 30 km/h');
+  }
+  if (input.take('cruiseUp') && truck.cruise > 0) truck.cruise = Math.min(25, truck.cruise + 5 / 3.6);
+  if (input.take('cruiseDown') && truck.cruise > 0) truck.cruise = Math.max(8.4, truck.cruise - 5 / 3.6);
+  if (input.take('interact') && G.ctx && G.ctx.act) G.ctx.act();
+  input.take('horn');
+}
+
+function setCam(m) {
+  G.camMode = m;
+  truck.setCabView(m === 1);
+  G.cabYaw = 0;
+  G.cabPitch = -0.13;
+  G.camYawOff = 0;
+}
+
+const STEP = 1 / 60;
+function simulate(dt) {
+  save.time += dt; // one game minute per second
+  acc += dt;
+  const steerMul = Number(settings.steer);
+  const inp = {
+    steer: input.analog ? input.steer : input.steer * steerMul,
+    throttle: input.throttle,
+    brake: input.brake,
+    handbrake: input.handbrake,
+    analog: input.analog,
+  };
+  let n = 0;
+  while (acc >= STEP && n < 5) {
+    truck.update(STEP, inp, world);
+    acc -= STEP;
+    n++;
+  }
+  if (n === 5) acc = 0;
+  traffic.update(dt, truck, sky.night);
+  if (truck.surface && truck.surface.kind === 'road') G.lastEdge = truck.surface.road.edge;
+  save.stats.km += 0; // distance is added below
+  if (truck.distance > 0) {
+    save.stats.km += truck.distance / 1000;
+    truck.distance = 0;
+  }
+
+  // truck events
+  for (const ev of truck.events) {
+    if (ev === 'airbrake') sfx('airbrake');
+    else if (ev.type === 'crash') {
+      sfx('crash', ev.impact);
+      if (ev.impact > 4) toast(`Crash! Truck damage ${Math.round(truck.damage * 100)}%`, 'bad');
+    } else if (ev.type === 'hitcar') {
+      sfx('crash', 5);
+      fine(300, 'Collision with a vehicle');
+    }
+  }
+  truck.events.length = 0;
+  if (truck.shift > 0.38) sfx('shift');
+
+  // speed cameras
+  for (const cam of scen.cameras) {
+    const d = Math.hypot(cam.x - truck.x, cam.z - truck.z);
+    if (d < 18 && !(cam.cool > save.time)) {
+      cam.cool = save.time + 40;
+      const over = truck.speedKmh - cam.limit;
+      if (over > 5) {
+        flash();
+        sfx('flash');
+        fine(Math.round(80 + over * 18), `Speed camera: ${Math.round(truck.speedKmh)} in a ${cam.limit} zone`);
+      }
+    }
+  }
+  // fuel warning
+  if (truck.fuel < TANK * 0.15 && !G.warnedFuel) {
+    G.warnedFuel = true;
+    toast('Low fuel: refuel at any freight yard', 'bad', 5000);
+  }
+  // lights hint
+  const day = Math.floor(save.time / 1440);
+  if (sky.night > 0.6 && !truck.lights && G.warnedLights !== day) {
+    G.warnedLights = day;
+    toast('It is getting dark: press L for headlights');
+  }
+  // city welcome
+  const ring = truck.surface && truck.surface.kind === 'ring' ? truck.surface.node : null;
+  if (ring && ring.city && G.lastCity !== ring.id) {
+    G.lastCity = ring.id;
+    toast(`Welcome to ${ring.name}`);
+  }
+
+  // nav
+  G.navTimer -= dt;
+  if (G.navTimer <= 0) {
+    G.navTimer = 0.5;
+    updateNav();
+  }
+  G.ctx = context();
+  // autosave
+  G.saveTimer += dt;
+  if (G.saveTimer > 15) {
+    G.saveTimer = 0;
+    writeSave();
+  }
+}
+
+function fine(amount, why) {
+  save.money -= amount;
+  save.stats.fines += amount;
+  sfx('fine');
+  toast(`Fine ${fmtMoney(amount)}: ${why}`, 'bad', 5000);
+}
+
+// ---------- cameras ----------
+function titleCamera(dt) {
+  G.titleT += dt * 0.05;
+  const home = net.nodes[3];
+  const r = 70;
+  const x = truck.x + Math.cos(G.titleT) * r,
+    z = truck.z + Math.sin(G.titleT) * r;
+  camera.position.set(x, terrain.height(x, z) + 22, z);
+  camera.lookAt(truck.x, truck.y + 3, truck.z);
+  truck.update(1 / 60, { steer: 0, throttle: 0, brake: 0, handbrake: true }, world);
+  void home;
+}
+
+function driveCamera(dt) {
+  const look = input.consumeLook();
+  const t = truck;
+  if (G.camMode === 1) {
+    G.cabYaw = clamp(G.cabYaw - look.x, -2.4, 2.4);
+    G.cabPitch = clamp(G.cabPitch - look.y, -0.7, 0.5);
+    const root = t.model.root;
+    root.updateMatrixWorld();
+    tmpV.set(0.62, 3.2, 3.95).applyMatrix4(root.matrixWorld);
+    camera.position.copy(tmpV);
+    tmpE.set(G.cabPitch, Math.PI + G.cabYaw + t.steer * 0.35, 0, 'YXZ');
+    tmpQ.setFromEuler(tmpE);
+    camera.quaternion.copy(root.quaternion).multiply(tmpQ);
+    camera.fov = 72;
+    camera.near = 0.05;
+  } else {
+    if (look.x || look.y) G.lookIdle = 0;
+    else G.lookIdle += dt;
+    G.camYawOff += look.x;
+    G.camPitch = clamp(G.camPitch + look.y, -0.05, 1.3);
+    G.camZoom = clamp(G.camZoom * (1 + look.zoom * 0.1), 0.45, 2.5);
+    if (G.lookIdle > 2.5) G.camYawOff = lerp(G.camYawOff, 0, 1 - Math.exp(-dt * 2));
+    const follow = t.v < -0.5 && t.trailer ? t.trailer.heading : t.heading;
+    G.camYaw += wrapAngle(follow - G.camYaw) * (1 - Math.exp(-dt * 2.4));
+    const far = G.camMode === 2;
+    const dist = (t.trailer ? 19 : 10.5) * G.camZoom * (far ? 1.7 : 1);
+    const pitch = G.camPitch + (far ? 0.3 : 0);
+    const yaw = G.camYaw + G.camYawOff;
+    const back = t.trailer ? 4 : 0;
+    const px = t.x - t.fwdX * back,
+      pz = t.z - t.fwdZ * back,
+      py = t.y + 3.4;
+    let cx = px - Math.sin(yaw) * Math.cos(pitch) * dist,
+      cz = pz - Math.cos(yaw) * Math.cos(pitch) * dist;
+    let cy = py + Math.sin(pitch) * dist;
+    // pull the camera in if it would sit inside a building or wall
+    for (let k = 0; k < 8 && world.colliders.overlaps(cx, cz, 0.6) && cy < py + 14; k++) {
+      const f = 0.85;
+      cx = px + (cx - px) * f;
+      cz = pz + (cz - pz) * f;
+      cy = py + (cy - py) * f;
+    }
+    cy = Math.max(cy, terrain.height(cx, cz) + 1.5);
+    camera.position.set(cx, cy, cz);
+    camera.lookAt(px + t.fwdX * 4, py, pz + t.fwdZ * 4);
+    camera.fov = 60;
+    camera.near = 0.3;
+  }
+  camera.updateProjectionMatrix();
+}
+
+function render() {
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, innerWidth, innerHeight);
+  renderer.render(scene, camera);
+  const rc = $('rearcam');
+  const showRear = G.state === 'drive' && truck.gear < 0;
+  if (rc.classList.contains('hidden') === showRear) rc.classList.toggle('hidden', !showRear);
+  if (showRear) {
+    const r = rc.getBoundingClientRect();
+    const t = truck.trailer;
+    let root = t ? t.model.root : truck.model.root;
+    root.updateMatrixWorld();
+    const rear = t ? 1.3 - t.spec.length : -1.7;
+    rearCam.position.set(0, t ? 4.3 : 3.2, rear - 0.3).applyMatrix4(root.matrixWorld);
+    tmpV.set(0, 0, rear - 9).applyMatrix4(root.matrixWorld);
+    rearCam.up.set(0, 1, 0);
+    rearCam.lookAt(tmpV);
+    rearCam.aspect = r.width / r.height;
+    rearCam.updateProjectionMatrix();
+    renderer.setScissorTest(true);
+    renderer.setScissor(r.left, innerHeight - r.bottom, r.width, r.height);
+    renderer.setViewport(r.left, innerHeight - r.bottom, r.width, r.height);
+    renderer.render(scene, rearCam);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, innerWidth, innerHeight);
+  }
+}
+
+function watchFps(dt) {
+  if (settings.quality !== 'auto' || G.state !== 'drive' || runtimeTier === 0 || document.hidden) return;
+  // a long frame means the page was in the background: don't count it
+  if (dt > 0.25) {
+    G.fps.n = G.fps.t = 0;
+    G.fps.slow = 0;
+    return;
+  }
+  G.fps.n++;
+  G.fps.t += dt;
+  if (G.fps.t < 4) return;
+  const rate = G.fps.n / G.fps.t;
+  G.fps.n = G.fps.t = 0;
+  G.fps.slow = rate < 30 ? (G.fps.slow || 0) + 1 : 0;
+  if (G.fps.slow >= 2) {
+    G.fps.slow = 0;
+    runtimeTier--;
+    if (runtimeTier < 1) sky.setShadows(false);
+    resize();
+  }
+}
+
+// ---------- HUD ----------
+let miniTimer = 0;
+function updateHud(dt) {
+  if (!save) return;
+  const t = truck;
+  const kmh = Math.round(t.speedKmh);
+  setText('speed', String(kmh));
+  const lim = t.surface && t.surface.limit ? t.surface.limit : G.lastLimit;
+  G.lastLimit = lim;
+  setText('limitNo', String(lim));
+  setCls('speed', 'over', kmh > lim + 5);
+  setText('gear', t.gear < 0 ? 'R' : t.v === 0 && t.throttle < 0.05 ? 'N' : String(t.gear));
+  $('rpmBar').style.width = clamp((t.rpm - 500) / 1700, 0, 1) * 100 + '%';
+  setText('rpmNo', Math.round(t.rpm / 10) * 10 + ' rpm');
+  const blink = Math.floor(performance.now() / 385) % 2 === 0;
+  setCls('indL', 'on', blink && (t.indicator < 0 || t.hazard));
+  setCls('indR', 'on', blink && (t.indicator > 0 || t.hazard));
+  if ((t.indicator || t.hazard) && blink !== G.lastBlink && G.state === 'drive') sfx(blink ? 'tick' : 'tock');
+  G.lastBlink = blink;
+  setCls('lightInd', 'on', t.lights);
+  setCls('pbInd', 'on', t.parking);
+  setCls('cruiseInd', 'hidden', !(t.cruise > 0));
+  if (t.cruise > 0) setText('cruiseNo', Math.round(t.cruise * 3.6) + '');
+  $('fuelBar').style.width = (t.fuel / TANK) * 100 + '%';
+  setCls('fuelBar', 'low', t.fuel < TANK * 0.15);
+  $('dmgBar').style.width = t.damage * 100 + '%';
+  setText('money', fmtMoney(save.money));
+  setText('clock', fmtClock(save.time));
+  setText('dayNo', 'Day ' + (Math.floor(save.time / 1440) + 1));
+  const lvl = levelFromXp(save.xp);
+  setText('lvlNo', 'Lv ' + lvl);
+  $('xpBar').style.width = ((save.xp - xpForLevel(lvl)) / (xpForLevel(lvl + 1) - xpForLevel(lvl))) * 100 + '%';
+  // job card
+  const j = save.job;
+  setCls('jobCard', 'hidden', !j);
+  setCls('noJob', 'hidden', !!j);
+  if (j) {
+    setText('jcCargo', j.cargoName);
+    setText('jcWeight', j.weight + ' t');
+    setText('jcFrom', net.nodes[j.from].name);
+    setText('jcTo', net.nodes[j.to].name);
+    const left = j.deadline - save.time;
+    setText('jcDist', G.route ? fmtDist(routeRemaining()) : '');
+    setText('jcTime', left >= 0 ? fmtDuration(left) + ' left' : 'Late ' + fmtDuration(-left));
+    setCls('jcTime', 'late', left < 0);
+    setText('jcDmg', Math.round((j.cargoDamage || 0) * 100) + '%');
+  }
+  // nav
+  const ins = navInstruction();
+  setCls('navInstr', 'hidden', !ins);
+  if (ins) {
+    setText('navDist', ins.dist > 0 ? fmtDist(ins.dist) : 'Now');
+    setText('navText', ins.text);
+    const svg = navIconSvg(ins);
+    if (hudCache.navIcon !== svg) {
+      hudCache.navIcon = svg;
+      $('navIcon').innerHTML = svg;
+    }
+  }
+  // prompt
+  const c = G.ctx;
+  const showPrompt = c && G.state === 'drive';
+  setCls('prompt', 'hidden', !showPrompt);
+  setCls('tAct', 'hidden', !(showPrompt && c.act) || !mobile);
+  if (showPrompt) {
+    setText('promptText', c.text);
+    setCls('promptKey', 'hidden', !c.act);
+  }
+  miniTimer -= dt;
+  if (miniTimer <= 0) {
+    miniTimer = 1 / 30;
+    const mc = $('mini');
+    mapView.drawMini(mc.getContext('2d'), t, G.route, traffic, scen.cameras, G.dest, mc.width, mc.height);
+  }
+}
+function routeRemaining() {
+  return G.route && G.route.remaining ? G.route.remaining : 0;
+}
+
+// ---------- go ----------
+addEventListener('visibilitychange', () => {
+  if (document.hidden) writeSave();
+});
+addEventListener('beforeunload', writeSave);
+addEventListener('pointerdown', unlockAudio, { once: true });
+addEventListener('keydown', unlockAudio, { once: true });
+
+function teleport(x, z, h) {
+  truck.place(x, z, h);
+  truck.yInit = false;
+}
+boot().catch((e) => {
+  console.error(e);
+  $('loadText').textContent = 'Something went wrong: ' + e.message;
+});
+export { TAU, TRAILERS };

@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0e1310" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="description"
+      content="Haulway: a truck driving sim in your browser. Haul freight between eight towns, back into loading bays, earn money and upgrade your truck."
+    />
+    <title>Haulway</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='18' width='36' height='26' rx='3' fill='%23a3e635'/%3E%3Cpath d='M42 26h10l8 9v9H42z' fill='%23a3e635'/%3E%3Ccircle cx='16' cy='48' r='6' fill='%23111'/%3E%3Ccircle cx='50' cy='48' r='6' fill='%23111'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <div id="rearcam" class="hidden"><span>REAR CAMERA</span></div>
+
+    <!-- HUD -->
+    <div id="hud" class="hidden">
+      <div id="jobCard" class="glass hidden">
+        <div class="jc-top"><span id="jcCargo"></span><span id="jcWeight"></span></div>
+        <div class="jc-route"><span id="jcFrom"></span> → <b id="jcTo"></b></div>
+        <div class="jc-row"><span id="jcDist"></span><span id="jcTime"></span></div>
+        <div class="jc-dmg">Cargo damage <b id="jcDmg">0%</b></div>
+      </div>
+      <div id="noJob" class="glass hidden">
+        No job yet. Drive to a <b>freight yard</b> (the flag on your GPS) to pick one.
+      </div>
+
+      <div id="topRight">
+        <div class="glass tr-box">
+          <div id="money">€0</div>
+          <div class="tr-sub"><span id="clock">08:00</span> · <span id="dayNo">Day 1</span></div>
+          <div class="lvl">
+            <span id="lvlNo">Lv 1</span>
+            <div class="bar"><i id="xpBar"></i></div>
+          </div>
+        </div>
+        <button id="pauseBtn" class="icon-btn" aria-label="Menu">☰</button>
+      </div>
+
+      <div id="toasts"></div>
+
+      <div id="navBox">
+        <div id="navInstr" class="glass hidden">
+          <div id="navIcon"></div>
+          <div>
+            <div id="navDist"></div>
+            <div id="navText"></div>
+          </div>
+        </div>
+        <canvas id="mini" width="220" height="220"></canvas>
+      </div>
+
+      <div id="dash" class="glass">
+        <div class="d-left">
+          <div id="limitSign"><span id="limitNo">90</span></div>
+          <div id="cruiseInd" class="pill hidden">CRUISE <b id="cruiseNo"></b></div>
+        </div>
+        <div class="d-main">
+          <div class="spd"><span id="speed">0</span><small>km/h</small></div>
+          <div class="rpm">
+            <div class="bar"><i id="rpmBar"></i></div>
+            <span id="rpmNo">600 rpm</span>
+          </div>
+          <div class="inds">
+            <span id="indL" class="ind">◀</span>
+            <span id="gear" class="gear">N</span>
+            <span id="indR" class="ind">▶</span>
+            <span id="lightInd" class="ind small">💡</span>
+            <span id="pbInd" class="ind small pb">P</span>
+          </div>
+        </div>
+        <div class="d-bars">
+          <div class="mbar">
+            <span>⛽</span>
+            <div class="bar"><i id="fuelBar"></i></div>
+          </div>
+          <div class="mbar">
+            <span>🔧</span>
+            <div class="bar dmg"><i id="dmgBar"></i></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="prompt" class="hidden"><kbd id="promptKey">F</kbd><span id="promptText"></span></div>
+    </div>
+
+    <!-- touch controls -->
+    <div id="touch" class="hidden">
+      <div id="tWheel">
+        <div id="tWheelImg">
+          <svg viewBox="-50 -50 100 100">
+            <circle r="44" fill="none" stroke="rgba(255,255,255,.75)" stroke-width="8" />
+            <path d="M-44 0H44M0 0V44" stroke="rgba(255,255,255,.75)" stroke-width="8" />
+            <circle r="10" fill="rgba(255,255,255,.75)" />
+          </svg>
+        </div>
+      </div>
+      <div id="tPedals">
+        <button id="tBrake">BRAKE<br /><small>hold to reverse</small></button><button id="tGas">GAS</button>
+      </div>
+      <div id="tButtons">
+        <button data-act="camera">🎥</button>
+        <button data-act="map">🗺️</button>
+        <button data-act="lights">💡</button>
+        <button data-act="cruise">⏩</button>
+        <button id="tHorn">📯</button>
+        <button data-act="pause">☰</button>
+      </div>
+      <button id="tAct" data-act="interact" class="hidden">F</button>
+    </div>
+
+    <!-- screens -->
+    <div id="loading" class="screen">
+      <div class="panel center">
+        <h1 class="logo"><span>HAUL</span>WAY</h1>
+        <p id="loadText">Building the countryside…</p>
+        <div class="bar big"><i id="loadBar"></i></div>
+      </div>
+    </div>
+
+    <div id="title" class="screen hidden">
+      <div class="panel center">
+        <h1 class="logo"><span>HAUL</span>WAY</h1>
+        <p class="tag">Long roads. Heavy loads. Your own trucking company.</p>
+        <button id="continueBtn" class="big hidden">CONTINUE</button>
+        <button id="newBtn" class="big">NEW CAREER</button>
+        <div class="row">
+          <button id="helpBtn" class="small">Controls</button><button id="settingsBtn" class="small">Settings</button>
+        </div>
+        <p id="saveInfo" class="muted"></p>
+      </div>
+    </div>
+
+    <div id="help" class="screen hidden">
+      <div class="panel">
+        <h2>How to play</h2>
+        <p>
+          Pick a job at any town's freight yard, haul the trailer to the destination yard, and park it there. Backing it
+          neatly into the green bay pays a 10% bonus. Watch your speed: there are speed cameras on the highways. You can
+          refuel, repair and upgrade at any yard.
+        </p>
+        <table class="keys">
+          <tr>
+            <th></th>
+            <th>Keyboard</th>
+            <th>Controller</th>
+          </tr>
+          <tr>
+            <td>Drive / brake</td>
+            <td>W / S (or arrows). Hold S when stopped to reverse</td>
+            <td>RT / LT</td>
+          </tr>
+          <tr>
+            <td>Steer</td>
+            <td>A / D</td>
+            <td>Left stick</td>
+          </tr>
+          <tr>
+            <td>Parking brake</td>
+            <td>Space</td>
+            <td>B</td>
+          </tr>
+          <tr>
+            <td>Interact (yard, deliver)</td>
+            <td>F or Enter</td>
+            <td>A</td>
+          </tr>
+          <tr>
+            <td>Camera</td>
+            <td>V (1 / 2 / 3), mouse drag to look, wheel to zoom</td>
+            <td>Y, right stick</td>
+          </tr>
+          <tr>
+            <td>Map</td>
+            <td>M or Tab</td>
+            <td>Back</td>
+          </tr>
+          <tr>
+            <td>Cruise control</td>
+            <td>C (+ / − to change speed)</td>
+            <td>D-pad up / down</td>
+          </tr>
+          <tr>
+            <td>Lights / horn</td>
+            <td>L / H</td>
+            <td>X / L3</td>
+          </tr>
+          <tr>
+            <td>Indicators / hazards</td>
+            <td>Q / R / X</td>
+            <td>LB / RB</td>
+          </tr>
+          <tr>
+            <td>Menu</td>
+            <td>Esc</td>
+            <td>Start</td>
+          </tr>
+        </table>
+        <p class="muted">On a phone: drag the wheel on the left, use the pedals on the right.</p>
+        <button class="small back">Back</button>
+      </div>
+    </div>
+
+    <div id="settings" class="screen hidden">
+      <div class="panel">
+        <h2>Settings</h2>
+        <label class="set"
+          >Graphics
+          <select id="setQuality">
+            <option value="auto">Auto</option>
+            <option value="0">Low</option>
+            <option value="1">Medium</option>
+            <option value="2">High</option>
+          </select></label
+        >
+        <label class="set"
+          >Draw distance
+          <select id="setDraw">
+            <option value="1400">Short</option>
+            <option value="2200">Normal</option>
+            <option value="3200">Far</option>
+          </select></label
+        >
+        <label class="set">Sound <input id="setVolume" type="range" min="0" max="1" step="0.05" /></label>
+        <label class="set"
+          >Traffic
+          <select id="setTraffic">
+            <option value="0.5">Light</option>
+            <option value="1">Normal</option>
+            <option value="1.4">Busy</option>
+          </select></label
+        >
+        <label class="set"
+          >Steering on keyboard
+          <select id="setSteer">
+            <option value="0.8">Gentle</option>
+            <option value="1">Normal</option>
+            <option value="1.3">Quick</option>
+          </select></label
+        >
+        <p class="muted">Graphics changes apply after a reload.</p>
+        <button class="small back">Back</button>
+      </div>
+    </div>
+
+    <div id="yard" class="screen hidden">
+      <div class="panel wide">
+        <div class="yard-head">
+          <div>
+            <h2 id="yardName"></h2>
+            <div class="muted" id="yardSub"></div>
+          </div>
+          <div class="yard-money" id="yardMoney"></div>
+        </div>
+        <div class="tabs">
+          <button data-tab="jobs" class="on">Freight market</button
+          ><button data-tab="services">Fuel &amp; repair</button><button data-tab="garage">Garage</button>
+        </div>
+        <div id="tab-jobs" class="tab"></div>
+        <div id="tab-services" class="tab hidden"></div>
+        <div id="tab-garage" class="tab hidden"></div>
+        <button id="yardClose" class="small">Back to the truck</button>
+      </div>
+    </div>
+
+    <div id="mapScreen" class="screen hidden">
+      <canvas id="bigmap"></canvas>
+      <div class="map-ui">
+        <div class="glass map-info" id="mapInfo"></div>
+        <button id="mapClose" class="small">Close (M)</button>
+      </div>
+    </div>
+
+    <div id="pause" class="screen hidden">
+      <div class="panel center">
+        <h2>Paused</h2>
+        <button id="resumeBtn" class="big">RESUME</button>
+        <div class="col">
+          <button id="pHelp" class="small">Controls</button>
+          <button id="pSettings" class="small">Settings</button>
+          <button id="pReset" class="small">Truck stuck? Tow to the road</button>
+          <button id="pAbandon" class="small hidden">Abandon job</button>
+          <button id="pSound" class="small">Sound: on</button>
+          <button id="pTitle" class="small">Save and quit to title</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="result" class="screen hidden">
+      <div class="panel center">
+        <h2 id="resTitle">Delivered!</h2>
+        <p id="resSub" class="muted"></p>
+        <table id="resLines"></table>
+        <p id="resXp"></p>
+        <button id="resOk" class="big">CONTINUE</button>
+      </div>
+    </div>
+
+    <div id="fade"></div>
+    <script type="module" src="game.js"></script>
+  </body>
+</html>

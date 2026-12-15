@@ -1,0 +1,61 @@
+# Arcade
+
+One page that lists every game, with live "players online" counts and one-tap Join buttons for open rooms.
+It runs on Cloudflare Workers (free plan). Each game stays its own Worker; this portal just links to them.
+
+```
+public/games.json   the list of games (edit this to add one)
+public/img/         screenshots (16:9, ~960×540 .webp)
+public/             the page itself (index.html, style.css, app.js)
+worker/index.js     /api/live: asks each game who is playing (cached 10 s)
+wrangler.jsonc      Worker config + one service binding per live game
+```
+
+## Test locally, then publish
+
+```bash
+npm install          # once, from the repo root
+npm run dev          # http://localhost:8790
+npm run deploy       # publishes https://arcade.<your-subdomain>.workers.dev
+```
+
+Pushing to `main` deploys this automatically through GitHub Actions (see the [root README](../README.md#deployment)); `npm run deploy` is the manual way.
+
+For live counts locally, also run the game's own `wrangler dev` in its folder (on another port); the two find each other automatically.
+
+## Adding a game
+
+1. Deploy the game as its own Worker (or anywhere else).
+2. Put 1–2 screenshots in `public/img/`.
+3. Add an entry to `games` in `public/games.json`:
+
+```json
+{
+  "id": "mygame",
+  "title": "My Game",
+  "logo": ["MY", "GAME"],
+  "pitch": "One line for the card.",
+  "description": "Two sentences for when it's featured.",
+  "url": "https://mygame.<your-subdomain>.workers.dev",
+  "images": ["/img/mygame-1.webp", "/img/mygame-2.webp"],
+  "tags": ["Solo", "Puzzle", "Mobile"],
+  "players": "1 player",
+  "accent": "#5fd0ff",
+  "added": "2027-01-20"
+}
+```
+
+- `featured: true` puts it in the big banner (only one game should have it).
+- `logo` is optional: the second word is drawn in the accent colour.
+- Games added in the last 30 days get a NEW badge.
+- Lower `comingSoon` to 0 to hide the "Next game in the works" card.
+
+**Live player counts (optional, multiplayer games):** the game needs an endpoint returning
+`{ "rooms": [{ "code": "ABCD", "humans": 2, "bots": 3, "map": "…", "mode": "ffa" }] }`
+(JetStrike's `/api/rooms` already does). Then:
+
+- add `"live": { "service": "MYGAME", "path": "/api/rooms" }` and `"joinParam": "room"` to its entry, and
+- add `{ "binding": "MYGAME", "service": "<the game's Worker name>" }` to `services` in `wrangler.jsonc`.
+
+Workers on the same account can't fetch each other's `workers.dev` address directly, which is why a service binding is used.
+A game hosted somewhere else can use `"live": { "url": "https://…/api/rooms" }` instead.

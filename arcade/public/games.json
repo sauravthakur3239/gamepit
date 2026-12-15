@@ -1,0 +1,54 @@
+{
+  "site": {
+    "title": "ARCADE",
+    "tagline": "Free browser games. No installs, no accounts. Open a link and play, on a PC, a phone or with a controller."
+  },
+  "games": [
+    {
+      "id": "jetstrike",
+      "title": "JetStrike",
+      "logo": ["JET", "STRIKE"],
+      "pitch": "Jetpack arena shooter. Fly, fight and frag in fast online matches.",
+      "description": "Strap on a jetpack and battle across five maps with 14 weapons, grenades and team or free-for-all modes. Play with friends from anywhere, or jump in against bots.",
+      "url": "https://jetstrike.gamepit.workers.dev",
+      "images": ["/img/jetstrike-1.webp", "/img/jetstrike-2.webp"],
+      "tags": ["Multiplayer", "Shooter", "Mobile", "Controller"],
+      "players": "1–8 players + bots",
+      "accent": "#ffb03a",
+      "featured": true,
+      "added": "2026-12-15",
+      "live": {
+        "service": "JETSTRIKE",
+        "path": "/api/rooms"
+      },
+      "joinParam": "room"
+    },
+    {
+      "id": "ricochet",
+      "title": "Ricochet",
+      "logo": ["RICO", "CHET"],
+      "pitch": "Trick-shot sniper. Bank bullets off metal and ride the bullet cam.",
+      "description": "Bounce your shots off steel plates and containers to reach robots hiding behind cover, then watch in slow motion as the camera rides the bullet. Aim with the mouse, or just move your phone.",
+      "url": "https://ricochet.gamepit.workers.dev",
+      "images": ["/img/ricochet-1.webp", "/img/ricochet-2.webp", "/img/ricochet-3.webp"],
+      "tags": ["Solo", "Puzzle", "Shooter", "Mobile"],
+      "players": "1 player",
+      "accent": "#7fe6ff",
+      "added": "2026-12-15"
+    },
+    {
+      "id": "haulway",
+      "title": "Haulway",
+      "logo": ["HAUL", "WAY"],
+      "pitch": "Truck driving sim. Haul freight between towns and back into the bay.",
+      "description": "Take freight jobs across a countryside of eight towns, haul them in a big rig with a real gearbox and a trailer that swings behind you, and back it into the loading bay for a bonus. Earn money, upgrade your engine and drive through day and night.",
+      "url": "https://haulway.gamepit.workers.dev",
+      "images": ["/img/haulway-1.webp", "/img/haulway-2.webp", "/img/haulway-3.webp"],
+      "tags": ["Solo", "Driving", "Simulation", "Mobile", "Controller"],
+      "players": "1 player",
+      "accent": "#a3e635",
+      "added": "2026-12-15"
+    }
+  ],
+  "comingSoon": 1
+}

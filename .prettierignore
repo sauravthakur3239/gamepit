@@ -1,0 +1,4 @@
+jetstrike/
+**/public/game.js
+**/public/game.js.map
+package-lock.json

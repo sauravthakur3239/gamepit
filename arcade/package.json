@@ -1,0 +1,15 @@
+{
+  "name": "arcade",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Game portal: one page that lists every game, with live player counts",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8790",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.173.1"
+  },
+  "license": "MIT"
+}

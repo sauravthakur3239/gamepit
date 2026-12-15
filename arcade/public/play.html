@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <title>Playing · ARCADE</title>
+    <meta name="theme-color" content="#000000" />
+    <meta name="robots" content="noindex" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Arcade" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bungee&family=Press+Start+2P&display=swap" />
+    <style>
+      :root {
+        --accent: #ff2e88;
+        --pixel: 'Press Start 2P', ui-monospace, monospace;
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        color: #fff;
+        overflow: hidden;
+        overscroll-behavior: none;
+        -webkit-tap-highlight-color: transparent;
+        font-family:
+          system-ui,
+          -apple-system,
+          'Segoe UI',
+          Roboto,
+          sans-serif;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      /* the game fills everything except the notch / home-bar areas */
+      #game {
+        position: fixed;
+        border: 0;
+        background: #000;
+        top: env(safe-area-inset-top);
+        right: env(safe-area-inset-right);
+        bottom: env(safe-area-inset-bottom);
+        left: env(safe-area-inset-left);
+        width: calc(100% - env(safe-area-inset-left) - env(safe-area-inset-right));
+        height: calc(100% - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+      }
+
+      .loader {
+        position: fixed;
+        inset: 0;
+        z-index: 5;
+        display: grid;
+        place-items: center;
+        text-align: center;
+        padding: 24px;
+        background: radial-gradient(80% 60% at 50% 40%, color-mix(in srgb, var(--accent) 22%, #120826), #000 75%);
+        transition:
+          opacity 0.6s,
+          visibility 0.6s;
+      }
+      .loader.done {
+        opacity: 0;
+        visibility: hidden;
+      }
+      .loader h1 {
+        margin: 14px 0 22px;
+        font-family: Bungee, Impact, sans-serif;
+        font-weight: 400;
+        font-size: clamp(40px, 11vw, 96px);
+        line-height: 1;
+        color: #fff;
+        text-shadow:
+          4px 4px 0 color-mix(in srgb, var(--accent) 60%, #000),
+          0 0 40px color-mix(in srgb, var(--accent) 60%, transparent);
+      }
+      .px {
+        font-family: var(--pixel);
+        font-size: 11px;
+        letter-spacing: 1px;
+        margin: 0;
+        color: var(--accent);
+      }
+      .blink {
+        animation: blink 1s steps(2, start) infinite;
+      }
+      @keyframes blink {
+        to {
+          visibility: hidden;
+        }
+      }
+      .bar {
+        width: min(280px, 70vw);
+        height: 16px;
+        margin: 0 auto;
+        border: 2px solid var(--accent);
+        border-radius: 4px;
+        padding: 2px;
+        box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 50%, transparent);
+      }
+      .bar i {
+        display: block;
+        height: 100%;
+        width: 0;
+        background: repeating-linear-gradient(90deg, var(--accent) 0 9px, transparent 9px 12px);
+        animation: fill 2.4s steps(16) forwards;
+      }
+      @keyframes fill {
+        to {
+          width: 94%;
+        }
+      }
+      .tip {
+        margin-top: 22px;
+        color: #a397bd;
+        font-size: 9px;
+        line-height: 1.8;
+      }
+      .err {
+        margin-top: 18px;
+        font-size: 15px;
+        color: #ffb3c8;
+      }
+      .err a {
+        color: #fff;
+      }
+
+      /* small draggable menu button: tap opens the menu, drag moves it out of the way */
+      .menu-btn {
+        position: fixed;
+        z-index: 10;
+        left: 0;
+        top: 0;
+        width: 44px;
+        height: 44px;
+        border-radius: 14px;
+        border: 1px solid rgba(255, 255, 255, 0.25);
+        background: rgba(10, 6, 20, 0.45);
+        -webkit-backdrop-filter: blur(8px);
+        backdrop-filter: blur(8px);
+        color: #fff;
+        font-size: 20px;
+        line-height: 1;
+        display: grid;
+        place-items: center;
+        touch-action: none;
+        cursor: grab;
+        opacity: 0.55;
+        transition:
+          opacity 0.3s,
+          box-shadow 0.3s;
+        padding: 0;
+      }
+      .menu-btn:hover,
+      .menu-btn:focus-visible,
+      .menu-btn.dragging {
+        opacity: 1;
+        box-shadow: 0 0 20px color-mix(in srgb, var(--accent) 70%, transparent);
+        outline: none;
+      }
+      .menu-btn.dragging {
+        cursor: grabbing;
+      }
+      .menu-btn.settle {
+        transition:
+          opacity 0.3s,
+          transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+      }
+
+      .menu {
+        position: fixed;
+        inset: 0;
+        z-index: 20;
+        display: grid;
+        place-items: center;
+        background: rgba(5, 3, 10, 0.72);
+        -webkit-backdrop-filter: blur(10px);
+        backdrop-filter: blur(10px);
+        animation: fade 0.2s ease-out;
+      }
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+      }
+      .menu-box {
+        width: min(320px, 86vw);
+        padding: 26px 22px;
+        border-radius: 20px;
+        background: #130b24;
+        border: 2px solid var(--accent);
+        text-align: center;
+        box-shadow: 0 0 50px color-mix(in srgb, var(--accent) 45%, transparent);
+        animation: pop 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+      }
+      @keyframes pop {
+        from {
+          transform: scale(0.85);
+          opacity: 0;
+        }
+      }
+      .menu-box h2 {
+        margin: 6px 0 20px;
+        font-family: Bungee, Impact, sans-serif;
+        font-weight: 400;
+        font-size: 28px;
+      }
+      .menu-box .opt {
+        display: block;
+        width: 100%;
+        margin: 10px 0;
+        padding: 15px;
+        border-radius: 12px;
+        border: 2px solid rgba(255, 255, 255, 0.18);
+        background: rgba(255, 255, 255, 0.05);
+        color: #fff;
+        font-family: var(--pixel);
+        font-size: 11px;
+        letter-spacing: 1px;
+        text-decoration: none;
+        cursor: pointer;
+      }
+      .menu-box .opt.main {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #12061f;
+      }
+      .menu-box .opt:active {
+        transform: scale(0.97);
+      }
+      .menu-box .note {
+        margin: 14px 0 0;
+        font-size: 12px;
+        color: #a397bd;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="loader" id="loader">
+      <div>
+        <p class="px blink">NOW LOADING</p>
+        <h1 id="gTitle">ARCADE</h1>
+        <div class="bar" aria-hidden="true"><i></i></div>
+        <p class="px tip">TIP: TAP ☰ ANY TIME FOR THE MENU<br />DRAG IT IF IT'S IN THE WAY</p>
+        <p class="err" id="err" hidden></p>
+      </div>
+    </div>
+
+    <iframe
+      id="game"
+      title="Game"
+      allow="
+        fullscreen;
+        gamepad;
+        autoplay;
+        accelerometer;
+        gyroscope;
+        magnetometer;
+        screen-wake-lock;
+        clipboard-write;
+        web-share;
+      "
+      allowfullscreen
+    ></iframe>
+
+    <button class="menu-btn" id="menuBtn" type="button" aria-label="Open menu" aria-haspopup="dialog">☰</button>
+
+    <div class="menu" id="menu" hidden role="dialog" aria-modal="true" aria-labelledby="menuTitle">
+      <div class="menu-box">
+        <p class="px">GAME MENU</p>
+        <h2 id="menuTitle">PAUSED?</h2>
+        <button class="opt main" id="resume" type="button">▶ BACK TO GAME</button>
+        <button class="opt" id="restart" type="button">↻ RESTART GAME</button>
+        <a class="opt" id="exit" href="/">◀ EXIT TO ARCADE</a>
+        <p class="note">The game keeps running behind this menu.</p>
+      </div>
+    </div>
+
+    <script type="module" src="/play.js"></script>
+  </body>
+</html>
