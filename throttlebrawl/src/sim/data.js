@@ -18,6 +18,12 @@ export const SOLID = {
   fence: 0.35,
   lamp: 0.35,
 };
+// destructible roadside props (knocked flying with minor speed/damage cost)
+export const DESTRUCTIBLE = {
+  cone: { r: 0.45, slow: 0.97, dmg: 0.5, shock: 0.14 },
+  barrel: { r: 0.55, slow: 0.87, dmg: 3.5, shock: 0.35 },
+  crate: { r: 0.65, slow: 0.91, dmg: 2.0, shock: 0.25 },
+};
 // traffic sizes (models.js draws them to match)
 export const CAR_TYPES = {
   sedan: { len: 4.5, wid: 1.85 },
@@ -32,6 +38,7 @@ export const BIKES = [
     id: 'scrap',
     name: 'Scrapjack 400',
     cls: 'Rat bike',
+    style: 'rat',
     price: 0,
     top: 52,
     accel: 8.5,
@@ -46,6 +53,7 @@ export const BIKES = [
     id: 'dust',
     name: 'Dustrunner 600',
     cls: 'Rat bike',
+    style: 'rat',
     price: 2600,
     top: 56,
     accel: 9.5,
@@ -60,6 +68,7 @@ export const BIKES = [
     id: 'kestrel',
     name: 'Kestrel 750',
     cls: 'Sport',
+    style: 'sport',
     price: 6200,
     top: 61,
     accel: 10.5,
@@ -74,6 +83,7 @@ export const BIKES = [
     id: 'vandal',
     name: 'Vandal 900',
     cls: 'Sport',
+    style: 'sport',
     price: 11500,
     top: 65,
     accel: 11,
@@ -88,6 +98,7 @@ export const BIKES = [
     id: 'tempest',
     name: 'Tempest 1000 N',
     cls: 'Nitro',
+    style: 'nitro',
     price: 19500,
     top: 68,
     accel: 12,
@@ -102,6 +113,7 @@ export const BIKES = [
     id: 'wraith',
     name: 'Wraith 1300 N',
     cls: 'Nitro',
+    style: 'nitro',
     price: 31000,
     top: 73,
     accel: 13,
@@ -116,15 +128,16 @@ export const BIKES = [
 export const NITRO_TIME = 3;
 export const NITRO_BOOST = 1.28;
 
-// reach in metres to the side, damage in rider health, time is the whole swing
+// reach in metres to the side, damage in rider health, bikeDmg to target bike, shock in seconds, time is whole swing
 export const WEAPONS = {
-  club: { name: 'Club', dmg: 17, reach: 2.2, time: 0.55, color: '#8a5a2b' },
-  chain: { name: 'Chain', dmg: 21, reach: 2.6, time: 0.6, color: '#9aa3ad' },
-  pipe: { name: 'Pipe', dmg: 19, reach: 2.3, time: 0.58, color: '#6d7a84' },
-  baton: { name: 'Baton', dmg: 15, reach: 2.2, time: 0.5, color: '#16161a' },
+  club: { name: 'Club', dmg: 17, bikeDmg: 6, reach: 2.2, time: 0.52, push: 3.0, shock: 0.35, color: '#8a5a2b' },
+  chain: { name: 'Chain', dmg: 21, bikeDmg: 8, reach: 2.65, time: 0.62, push: 2.4, shock: 0.55, color: '#9aa3ad' },
+  pipe: { name: 'Pipe', dmg: 20, bikeDmg: 14, reach: 2.3, time: 0.58, push: 3.6, shock: 0.45, color: '#6d7a84' },
+  crowbar: { name: 'Crowbar', dmg: 23, bikeDmg: 11, reach: 2.35, time: 0.56, push: 3.2, shock: 0.5, color: '#b53a2e' },
+  baton: { name: 'Baton', dmg: 16, bikeDmg: 7, reach: 2.25, time: 0.46, push: 2.8, shock: 0.65, color: '#16161a' },
 };
-export const PUNCH = { dmg: 10, reach: 1.6, time: 0.4 };
-export const KICK = { dmg: 13, reach: 1.8, time: 0.5, push: 6.5 };
+export const PUNCH = { dmg: 10, bikeDmg: 2, reach: 1.65, time: 0.38, push: 2.2, shock: 0.22 };
+export const KICK = { dmg: 13, bikeDmg: 4, reach: 1.85, time: 0.48, push: 6.8, shock: 0.35 };
 
 // skill: line and speed, aggr: how often they swing, tough: health, weapon: chance to start armed
 export const RIVALS = [

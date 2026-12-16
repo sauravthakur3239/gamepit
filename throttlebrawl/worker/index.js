@@ -9,7 +9,8 @@ import { TRACKS, BIKES, LEVELS } from '../src/sim/data.js';
 import { Track } from '../src/sim/track.js';
 import { Layout } from '../src/sim/layout.js';
 import { RaceSim, makeRoster, HELMETS } from '../src/sim/race.js';
-import { PROTO, MAX_HUMANS, packRacer, unpackMotion, cleanName, roomCode, newCode } from '../src/sim/net.js';
+import { PROTO, STATES, MAX_HUMANS, packRacer, unpackMotion, cleanName, roomCode, newCode } from '../src/sim/net.js';
+import { clamp } from '../src/sim/util.js';
 
 const TICK_MS = 50; // simulation step
 const SNAP_EVERY = 2; // snapshot every 2nd tick = 10 per second
@@ -87,7 +88,19 @@ export class RaceRoom extends DurableObject {
       ws.close(1000, 'full');
       return new Response(null, { status: 101, webSocket: client });
     }
-    const p = { id: 'h' + this.nextId++, ws, name: 'Rider', bike: 0, helmet: null, last: Date.now(), joined: false };
+    const p = {
+      id: 'h' + this.nextId++,
+      ws,
+      name: 'Rider',
+      bike: 0,
+      helmet: null,
+      last: Date.now(),
+      lastState: 0,
+      active: false,
+      startX: 0,
+      startZ: 0,
+      joined: false,
+    };
     this.players.set(p.id, p);
     const done = () => this.leave(p);
     ws.addEventListener('message', (e) => this.message(p, e.data));
@@ -128,11 +141,12 @@ export class RaceRoom extends DurableObject {
         if (!this.host) this.host = p.id;
         if (this.pub && this.phase === 'lobby' && !this.autoAt) this.autoAt = Date.now() + PUBLIC_WAIT_MS;
         this.sendRoom();
-        // arriving mid-race: watch it
-        if (this.sim) this.send(p, this.goMsg());
+        // arriving mid-race: watch it (never send stale sim during results)
+        if (this.phase === 'race' && this.sim) this.send(p, this.goMsg());
         break;
       }
       case 'bike':
+        if (!p.joined || this.phase !== 'lobby') return;
         p.bike = Math.max(0, Math.min(BIKES.length - 1, m.bike | 0));
         this.sendRoom();
         break;
@@ -146,25 +160,46 @@ export class RaceRoom extends DurableObject {
         if (p.id === this.host && this.phase === 'lobby') this.startRace();
         break;
       case 's': {
-        const r = this.sim && this.sim.byId.get(p.id);
+        if (this.phase !== 'race' || !this.sim) return;
+        const r = this.sim.byId.get(p.id);
         if (!r || !Array.isArray(m.d) || m.d.length < 21) return;
+        const nums = m.d.map(Number);
+        for (let i = 0; i < nums.length; i++) if (!Number.isFinite(nums[i])) return;
         p.lastState = Date.now();
+        if (r.state === 'busted') return;
+        nums[0] = clamp(nums[0], -60, this.sim.track.end + 50);
+        nums[1] = clamp(nums[1], -40, 40);
+        nums[2] = clamp(nums[2], 0, 140);
+        nums[3] = clamp(nums[3], -40, 40);
+        nums[6] = clamp(nums[6] | 0, 0, STATES.length - 1);
+        nums[15] = Math.max(0, nums[15]);
+        if (r.koLockAt && this.sim.time < r.koLockAt && nums[6] === 0) return;
+        if (nums[6] !== 0) r.koLockAt = 0;
         const wasDown = !r.riding;
-        const fin = unpackMotion(r, m.d.map(Number));
+        const fin = unpackMotion(r, nums);
+        if (Math.abs(r.z - p.startZ) > 6 || r.v > 2 || Math.abs(r.x - p.startX) > 0.5 || !r.riding) p.active = true;
         // the report is a little old: move it on to now
         const age = Math.max(0, Math.min(0.5, (Date.now() - (m.at || Date.now())) / 1000));
         if (r.riding) r.z += r.v * age;
-        if (wasDown && r.riding && r.health <= 0) r.health = r.maxHealth;
+        if (wasDown && r.riding && r.health <= 0) {
+          const cap = Math.max(r.maxHealth * 0.4, r.maxHealth * (1 - (r.injuries || 0) * 0.15));
+          r.health = Math.round(cap);
+        }
         if (fin && !r.finished) {
           r.finished = true;
-          r.finishTime = this.sim.time;
+          const over = Math.max(0, r.z - this.sim.track.length);
+          r.finishTime = Math.max(0, this.sim.time - over / Math.max(10, r.v));
           if (!this.firstFinish) this.firstFinish = Date.now();
         }
         break;
       }
       case 'atk': {
-        const r = this.sim && this.sim.byId.get(p.id);
-        if (r && this.sim.started) this.sim.startAttack(r, m.side > 0 ? 1 : -1, !!m.kick);
+        if (this.phase !== 'race' || !this.sim || !this.sim.started) return;
+        const r = this.sim.byId.get(p.id);
+        if (r) {
+          p.active = true;
+          this.sim.startAttack(r, m.side > 0 ? 1 : -1, !!m.kick, clamp(Number(m.charge) || 0, 0, 1));
+        }
         break;
       }
       case 'ping':
@@ -235,7 +270,13 @@ export class RaceRoom extends DurableObject {
     this.autoAt = 0;
     this.firstFinish = 0;
     this.ticks = 0;
-    for (const p of humans) p.lastState = this.startAt;
+    for (const p of humans) {
+      const hr = this.sim.byId.get(p.id);
+      p.lastState = this.startAt;
+      p.active = false;
+      p.startX = hr ? hr.x : 0;
+      p.startZ = hr ? hr.z : 0;
+    }
     this.lastTick = Date.now();
     this.broadcast(this.goMsg());
     this.sendRoom();
@@ -253,8 +294,12 @@ export class RaceRoom extends DurableObject {
 
   tick() {
     const now = Date.now();
-    for (const p of [...this.players.values()]) {
-      if (now - p.last > IDLE_KICK_MS) {
+    let idleList = null;
+    for (const p of this.players.values()) {
+      if (now - p.last > IDLE_KICK_MS) (idleList ||= []).push(p);
+    }
+    if (idleList) {
+      for (const p of idleList) {
         try {
           p.ws.close(1000, 'idle');
         } catch {
@@ -273,6 +318,7 @@ export class RaceRoom extends DurableObject {
       if (now >= this.resultsUntil) {
         this.phase = 'lobby';
         this.sim = null;
+        this.roster = null;
         if (this.pub) this.autoAt = now + PUBLIC_WAIT_MS;
         this.sendRoom();
       }
@@ -284,7 +330,7 @@ export class RaceRoom extends DurableObject {
     this.lastTick = now;
     sim.started = now >= this.startAt;
     sim.time = Math.max(0, (now - this.startAt) / 1000);
-    for (let i = 0; i < 3; i++) sim.step(dt / 3, {}, false);
+    for (let i = 0; i < 3; i++) sim.step(dt / 3, {}, false, i === 0, i === 2);
     this.flushEvents();
     if (++this.ticks % SNAP_EVERY === 0) this.broadcast({ t: 'snap', now, r: sim.racers.map(packRacer) });
     // a rider whose browser stopped reporting (tab hidden, phone locked) does not hold the race up
@@ -300,8 +346,12 @@ export class RaceRoom extends DurableObject {
       this.resultsUntil = now + RESULTS_MS;
       this.broadcast({ t: 'res', rows: sim.standings(), track: this.track, level: this.level });
       // a rider who never moved all race (a forgotten tab) would keep the room racing forever
-      for (const p of [...this.players.values()]) {
-        if (sim.byId.has(p.id) && p.lastState <= this.startAt) {
+      let afkList = null;
+      for (const p of this.players.values()) {
+        if (sim.byId.has(p.id) && !p.active) (afkList ||= []).push(p);
+      }
+      if (afkList) {
+        for (const p of afkList) {
           this.send(p, { t: 'afk' });
           try {
             p.ws.close(1000, 'afk');
@@ -330,6 +380,18 @@ export class RaceRoom extends DurableObject {
           break;
         case 'steal':
           out.push({ k: 'steal', a, o, w: e.weapon });
+          break;
+        case 'clash':
+          out.push({ k: 'clash', a, o, x: Math.round(e.x * 10) / 10, z: Math.round(e.z * 10) / 10 });
+          break;
+        case 'block':
+          out.push({ k: 'block', a, o, side: e.side, dmg: Math.round(e.dmg) });
+          break;
+        case 'pickup':
+          out.push({ k: 'pickup', a, w: e.weapon });
+          break;
+        case 'copKo':
+          out.push({ k: 'copKo', a, o, b: e.bounty });
           break;
         case 'busted':
         case 'cops':

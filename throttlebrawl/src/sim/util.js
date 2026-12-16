@@ -8,6 +8,7 @@ export const smoothstep = (a, b, v) => {
 };
 // frame-rate independent approach: moves a toward b with time constant k (per second)
 export const damp = (a, b, k, dt) => b + (a - b) * Math.exp(-k * dt);
+export const dampStep = (a, b, decay) => b + (a - b) * decay;
 
 export function mulberry32(seed) {
   let a = seed >>> 0;

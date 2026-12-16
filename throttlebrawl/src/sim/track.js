@@ -68,6 +68,13 @@ export class Track {
     }
     this.minY = Infinity;
     for (let s = 0; s <= N; s++) this.minY = Math.min(this.minY, y[s]);
+    // node slopes for smooth linear slopeAt(z) interpolation (no 5 m pitch snapping)
+    const slope = (this.slope = new Float32Array(N + 1));
+    for (let s = 0; s <= N; s++) {
+      const a = Math.max(0, s - 1),
+        b = Math.min(N, s + 1);
+      slope[s] = (y[b] - y[a]) / ((b - a) * SEG);
+    }
 
     // centre line in world space
     const px = (this.px = new Float32Array(N + 1));
@@ -91,11 +98,23 @@ export class Track {
     return lerp(this.y[i], this.y[i + 1], f - i);
   }
   slopeAt(z) {
-    const i = this.seg(z);
-    return (this.y[i + 1] - this.y[i]) / SEG;
+    const f = clamp(z / SEG, 0, this.N - 0.001);
+    const i = f | 0;
+    return lerp(this.slope[i], this.slope[i + 1], f - i);
   }
   curveAt(z) {
-    return this.curve[this.seg(z)];
+    const f = clamp(z / SEG, 0, this.N - 0.001);
+    const i = f | 0;
+    return lerp(this.curve[i], this.curve[i + 1], f - i);
+  }
+  sampleAt(z, out) {
+    const f = clamp(z / SEG, 0, this.N - 0.001);
+    const i = f | 0;
+    const t = f - i;
+    out.y = lerp(this.y[i], this.y[i + 1], t);
+    out.slope = lerp(this.slope[i], this.slope[i + 1], t);
+    out.curve = lerp(this.curve[i], this.curve[i + 1], t);
+    return out;
   }
   yawAt(z) {
     const f = clamp(z / SEG, 0, this.N - 0.001);
@@ -109,6 +128,23 @@ export class Track {
       b = Math.min(this.N - 1, a + Math.ceil(dist / SEG));
     for (let i = a; i <= b; i += 2) m = Math.max(m, Math.abs(this.curve[i]));
     return m;
+  }
+  // sharpest upcoming bend with signed curvature and distance ahead (for HUD alerts)
+  turnAhead(z, lookDist = 95) {
+    const a = this.seg(z),
+      b = Math.min(this.N - 1, a + Math.ceil(lookDist / SEG));
+    let bestC = 0,
+      bestAbs = 0,
+      bestI = b;
+    for (let i = a; i <= b; i++) {
+      const ac = Math.abs(this.curve[i]);
+      if (ac > bestAbs) {
+        bestAbs = ac;
+        bestC = this.curve[i];
+        bestI = i;
+      }
+    }
+    return { curve: bestC, dist: Math.max(0, bestI * SEG - z) };
   }
   // world position of track point (z, x) lifted h metres, written into v (a THREE.Vector3)
   toWorld(z, x, h, v) {
