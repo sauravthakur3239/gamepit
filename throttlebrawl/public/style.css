@@ -120,6 +120,20 @@ button {
   font-size: 13px;
   padding: 0 0.8em;
 }
+a.btn {
+  color: inherit;
+  text-decoration: none;
+}
+/* back to the arcade portal: only when the game is opened on its own */
+.arcade-link {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.18);
+  color: var(--muted);
+}
+.arcade-link:hover,
+.arcade-link:focus-visible {
+  color: var(--text);
+}
 .btn small {
   font-family: var(--body);
   font-style: normal;

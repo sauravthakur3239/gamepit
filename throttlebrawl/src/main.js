@@ -2575,6 +2575,8 @@ function wire() {
       openHub();
     });
   };
+  // inside the arcade's player the arcade has its own menu, so the link is only for direct visits
+  if (window.top !== window) $('arcadeLink').remove();
   $('onlineBtn').onclick = () => (click(), openOnline());
   $('onBack').onclick = () => {
     click();
