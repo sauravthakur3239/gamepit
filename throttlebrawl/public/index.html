@@ -25,47 +25,85 @@
     <canvas id="game"></canvas>
     <div id="speedfx" aria-hidden="true"></div>
     <div id="hitFlash" aria-hidden="true"></div>
+    <div id="hitEdgeL" class="hit-edge left" aria-hidden="true"></div>
+    <div id="hitEdgeR" class="hit-edge right" aria-hidden="true"></div>
 
     <!-- HUD -->
     <div id="hud" class="hidden">
       <div class="hud-tl">
         <div id="place"><b id="placeNo">8</b><sup id="placeSuf">th</sup><small id="placeOf">of 15</small></div>
-        <div id="raceTime">0:00.0</div>
-      </div>
-      <div class="hud-tc">
-        <div id="mirror"><span>Rear</span></div>
-        <div id="prog">
-          <div id="progDots"></div>
-          <span class="flag" aria-hidden="true"></span>
+        <div class="tl-meta"><span id="raceTime">0:00.0</span><span id="distLeft"></span></div>
+        <div id="foe" class="hidden">
+          <div class="foe-head">
+            <span id="foeName"></span>
+            <span id="foeTags"></span>
+          </div>
+          <div class="bar hp"><i id="foeBar"></i></div>
+          <div id="foeWarn" class="hidden"></div>
         </div>
       </div>
+
+      <div class="hud-tc">
+        <div id="mirror">
+          <canvas id="mirrorCanvas" width="300" height="84"></canvas>
+          <span class="mirror-glare" aria-hidden="true"></span>
+        </div>
+        <div id="prog">
+          <div id="progDots"></div>
+          <span class="qmark" aria-hidden="true" title="Top 3 qualify"></span>
+          <span class="flag" aria-hidden="true"></span>
+        </div>
+        <div id="gapText"></div>
+        <div id="turnWarn" class="hidden"></div>
+        <div id="cops" class="hidden">Police</div>
+      </div>
+
       <div class="hud-tr">
         <div id="speed"><b id="spd">0</b><small>km/h</small></div>
         <div id="gearRow">
           <span id="gear">1</span>
-          <div class="bar rpm"><i id="rpmBar"></i></div>
+          <div id="rpmWrap" class="bar rpm">
+            <i id="rpmBar"></i>
+            <span id="revZone" class="hidden"></span>
+          </div>
         </div>
-        <div id="nitroPips"></div>
-        <button id="pauseBtn" class="icon" aria-label="Pause">II</button>
+        <div id="nitroBox" class="hidden">
+          <div id="nitroPips"></div>
+          <div id="nitroBurn" class="bar nitro-burn hidden"><i id="nitroBurnBar"></i></div>
+        </div>
+        <div class="tr-btns">
+          <button id="lookBtn" class="icon small" aria-label="Look back" title="Look back (B)">↺</button>
+          <button id="pauseBtn" class="icon" aria-label="Pause" title="Pause (Esc)">II</button>
+        </div>
+        <div id="feed"></div>
       </div>
+
       <div class="hud-bl">
+        <div id="runBox" class="hidden">
+          <div class="run-title"><span id="runLabel">RUN TO BIKE</span><b id="runDist">0 m</b></div>
+          <div class="bar run"><i id="runBar"></i></div>
+        </div>
         <div class="meter">
           <span>Rider</span>
           <div class="bar hp"><i id="hpBar"></i></div>
         </div>
         <div class="meter">
           <span>Bike</span>
-          <div class="bar dmg"><i id="dmgBar"></i></div>
+          <div class="bar armor"><i id="armorBar"></i></div>
+          <em id="bikeWarn" class="hidden">SLOW</em>
         </div>
-        <div id="weapon" class="hidden"></div>
+        <div id="weaponRow">
+          <div id="weapon" class="hidden"></div>
+          <div id="chargeWrap" class="bar charge hidden"><i id="chargeBar"></i></div>
+          <span id="guardBadge" class="hidden">GUARD</span>
+        </div>
       </div>
-      <div id="foe" class="hidden">
-        <span id="foeName"></span>
-        <div class="bar hp"><i id="foeBar"></i></div>
-      </div>
-      <div id="cops" class="hidden">Police</div>
+
+      <div id="edgeL" class="edge-alert left hidden"></div>
+      <div id="edgeR" class="edge-alert right hidden"></div>
+      <div id="specBar" class="hidden"><small>Watching</small><b id="specName"></b><span id="specPlace"></span></div>
+      <div id="callout"></div>
       <div id="big"></div>
-      <div id="feed"></div>
       <div id="tip"></div>
     </div>
 
@@ -73,14 +111,15 @@
     <div id="touch" class="hidden">
       <div id="tSteer">
         <div id="tKnob"></div>
-        <span>Steer</span>
+        <span id="tSteerLbl">Steer</span>
       </div>
       <div id="tRight">
         <button data-act="attackL" class="tb hit">◀ Hit</button>
         <button data-act="kick" class="tb kick">Kick</button>
         <button data-act="attackR" class="tb hit">Hit ▶</button>
         <button data-act="nitro" id="tNitro" class="tb nitro">N₂O</button>
-        <button data-hold="brake" class="tb brake">Brake</button>
+        <button data-hold="block" id="tBlock" class="tb block">Guard</button>
+        <button data-hold="brake" id="tBrake" class="tb brake">Brake</button>
         <button data-hold="gas" id="tGas" class="tb gas">Gas</button>
       </div>
     </div>
@@ -90,6 +129,7 @@
       <div class="title-wrap">
         <h1 class="logo"><span>Throttle</span><span>Brawl</span></h1>
         <p class="tag">Win the race. Lose the teeth. Keep the cash.</p>
+        <div id="titleStats" class="title-stats hidden"></div>
         <div class="menu">
           <button id="continueBtn" class="btn primary hidden">Continue career <small id="saveInfo"></small></button>
           <button id="newBtn" class="btn">New career</button>
@@ -107,12 +147,13 @@
       <div class="panel wide">
         <div class="hub-head">
           <div>
-            <div class="kicker">Level <b id="hubLevel">1</b> of 5</div>
+            <div class="kicker">Level <b id="hubLevel">1</b> of 5 · <span id="hubQual">0/5</span> qualified</div>
             <h2>Pick a race</h2>
           </div>
           <div class="hub-stats">
             <div><small>Cash</small><b id="hubMoney">$0</b></div>
             <div><small>Bike</small><b id="hubBike"></b></div>
+            <div><small>Record</small><b id="hubRecord">0W · 0KO</b></div>
           </div>
         </div>
         <p class="muted">
@@ -120,11 +161,15 @@
         </p>
         <div id="trackList"></div>
         <div id="street">
-          <div class="kicker">Word on the street</div>
-          <p id="streetText"></p>
+          <div id="streetPortrait" class="portrait"></div>
+          <div>
+            <div class="kicker">Word on the street</div>
+            <p id="streetText"></p>
+          </div>
         </div>
         <div class="row">
-          <button id="shopBtn" class="btn">Bike shop</button><button id="hubBack" class="btn small">Title</button>
+          <button id="shopBtn" class="btn primary">Bike shop</button><button id="rivalsBtn" class="btn">Rivals</button
+          ><button id="hubBack" class="btn small">Title</button>
         </div>
       </div>
     </div>
@@ -135,6 +180,7 @@
         <h2 id="preName"></h2>
         <p id="preBlurb"></p>
         <div id="preFacts"></div>
+        <div id="preRivals"></div>
         <table id="prePrizes"></table>
         <div class="row">
           <button id="raceBtn" class="btn primary">Race</button><button id="preBack" class="btn small">Back</button>
@@ -154,8 +200,42 @@
             <div><small>Trade-in</small><b id="shopTrade">$0</b></div>
           </div>
         </div>
+        <div class="shop-hero">
+          <div class="shop-stage">
+            <canvas id="shopCanvas" width="420" height="190"></canvas>
+            <div id="shopStageTag" class="stage-tag"></div>
+          </div>
+          <div class="earl-box">
+            <div id="earlPortrait" class="portrait"></div>
+            <div>
+              <div class="kicker">Big Earl</div>
+              <p id="earlQuote"></p>
+              <div id="shopDiff" class="shop-diff"></div>
+            </div>
+          </div>
+        </div>
         <div id="bikeList"></div>
         <div class="row"><button id="shopBack" class="btn small">Back</button></div>
+      </div>
+    </div>
+
+    <div id="rivals" class="screen hidden">
+      <div class="panel wide">
+        <div class="hub-head">
+          <div>
+            <div class="kicker">Street dossier</div>
+            <h2>Pack &amp; grudges</h2>
+          </div>
+          <div class="hub-stats">
+            <div><small>Level</small><b id="rivLevel">1</b></div>
+            <div><small>Knockouts</small><b id="rivKos">0</b></div>
+          </div>
+        </div>
+        <p class="muted">
+          Knock a rival off their bike and they will remember your helmet. Grudge riders hunt you down in the pack.
+        </p>
+        <div id="rivalList"></div>
+        <div class="row"><button id="rivalsBack" class="btn small">Back</button></div>
       </div>
     </div>
 
@@ -166,7 +246,10 @@
         <p id="resSub"></p>
         <div class="res-cols">
           <table id="resTable"></table>
-          <div id="resMoney"></div>
+          <div id="resRight">
+            <div id="resMoney"></div>
+            <div id="resFlavor"></div>
+          </div>
         </div>
         <div class="row"><button id="resOk" class="btn primary">Continue</button></div>
       </div>
@@ -209,6 +292,13 @@
           </select></label
         >
         <label class="set"
+          >Chase camera
+          <select id="setCam">
+            <option value="0">Standard chase</option>
+            <option value="1">Close fairing</option>
+          </select></label
+        >
+        <label class="set"
           >Throttle on touch screens
           <select id="setGas">
             <option value="1">Always on (hold Brake to slow)</option>
@@ -216,7 +306,7 @@
           </select></label
         >
         <label class="set">Volume <input id="setVolume" type="range" min="0" max="1" step="0.05" /></label>
-        <p class="muted">Graphics changes apply from the next race.</p>
+        <p class="muted">Changes apply right away.</p>
         <button class="btn small back">Back</button>
       </div>
     </div>
@@ -225,14 +315,14 @@
       <div class="panel">
         <h2>How to ride</h2>
         <p>
-          Race the pack to the finish line. Finish in the top 3 to qualify and get paid. Ride alongside a rival and hit
-          them: punch, kick or use a weapon. Knock a rider down with a punch and you take their weapon. Punch someone
-          while they wind up a swing and you grab it out of their hand.
+          Race the pack to the finish line. Finish in the top 3 to qualify and get paid. Tap or hold an attack to charge
+          a heavy swing, kick riders into traffic, or block incoming strikes. Punch a rider during their wind-up or
+          knock them off to steal their weapon.
         </p>
         <p>
-          Hit traffic, a wall or a tree and you are thrown off. Get back to your bike fast: if the police reach you
-          while you are on the ground, you are busted and pay a fine. If your bike's damage meter fills up, the bike is
-          wrecked and you pay for repairs. Run out of money and your career is over.
+          Hold throttle near the amber rev zone on the starting line for a holeshot launch. Hit traffic, a wall or a
+          tree and you are thrown off — steer to dodge traffic while running back, and do not let the police reach you
+          on foot. Run out of money and your career is over.
         </p>
         <table class="keys">
           <tr>
@@ -246,19 +336,24 @@
             <td>RT / LT</td>
           </tr>
           <tr>
-            <td>Steer</td>
+            <td>Steer (or dodge on foot)</td>
             <td>A / D or ← / →</td>
-            <td>Left stick</td>
+            <td>Left stick / D-pad</td>
           </tr>
           <tr>
-            <td>Hit left / right</td>
+            <td>Hit left / right (hold = heavy)</td>
             <td>Q / E (or Z / C, J / L)</td>
             <td>X / B or LB / RB</td>
           </tr>
           <tr>
-            <td>Kick</td>
-            <td>X or K</td>
-            <td>A</td>
+            <td>Kick / Block guard</td>
+            <td>X or K / F (hold)</td>
+            <td>A / L3 (stick click)</td>
+          </tr>
+          <tr>
+            <td>Wheelie / Look back</td>
+            <td>R / B (hold)</td>
+            <td>R-Stick ↑ / ↓ (or R3)</td>
           </tr>
           <tr>
             <td>Nitro (nitro bikes)</td>
@@ -276,13 +371,13 @@
             <td>Start</td>
           </tr>
         </table>
-        <p class="muted">On a phone: drag the steering pad on the left, buttons on the right.</p>
+        <p class="muted">On a phone: drag the steering pad on the left, tap or hold buttons on the right.</p>
         <button class="btn small back">Back</button>
       </div>
     </div>
 
     <div id="online" class="screen hidden">
-      <div class="panel narrow">
+      <div class="panel">
         <div class="kicker">Online</div>
         <h2>Race real people</h2>
         <p class="muted">
@@ -291,18 +386,27 @@
         <label class="set">Your name <input id="onName" maxlength="16" placeholder="Rider" autocomplete="off" /></label>
         <label class="set"
           >Bike
-          <select id="onBike"></select
-        ></label>
-        <div class="menu">
-          <button id="onQuick" class="btn primary">Quick race <small>join anyone</small></button>
-          <button id="onCreate" class="btn">Private room <small>invite friends</small></button>
-          <div class="join">
-            <input id="onCode" maxlength="4" placeholder="CODE" autocomplete="off" /><button
-              id="onJoin"
-              class="btn small"
-            >
-              Join room
-            </button>
+          <select id="onBike"></select>
+        </label>
+        <div class="on-cols">
+          <div class="menu">
+            <button id="onQuick" class="btn primary">Quick race <small>join anyone</small></button>
+            <button id="onCreate" class="btn">Private room <small>invite friends</small></button>
+            <div class="join">
+              <input id="onCode" maxlength="4" placeholder="CODE" autocomplete="off" /><button
+                id="onJoin"
+                class="btn small"
+              >
+                Join room
+              </button>
+            </div>
+          </div>
+          <div class="rooms-box">
+            <div class="rooms-head">
+              <span class="kicker">Live public rooms</span>
+              <button id="refreshRooms" class="btn tiny">Refresh</button>
+            </div>
+            <ul id="roomBrowser"></ul>
           </div>
         </div>
         <p id="onMsg" class="warn"></p>
@@ -317,20 +421,27 @@
             <div class="kicker" id="roomKind">Room</div>
             <h2>Room <span id="roomCode" class="code"></span></h2>
           </div>
-          <button id="roomShare" class="btn small">Copy invite link</button>
+          <div class="room-top-r">
+            <span id="roomPing" class="ping"></span>
+            <button id="roomShare" class="btn small">Copy invite link</button>
+          </div>
         </div>
         <p id="roomInfo" class="muted"></p>
         <ul id="roomPlayers"></ul>
         <p id="roomSlots" class="muted"></p>
+        <label class="set"
+          >Your bike
+          <select id="roomBike"></select>
+        </label>
         <div id="roomHost" class="hidden">
           <label class="set"
             >Track
-            <select id="roomTrack"></select
-          ></label>
+            <select id="roomTrack"></select>
+          </label>
           <label class="set"
             >Difficulty
-            <select id="roomLevel"></select
-          ></label>
+            <select id="roomLevel"></select>
+          </label>
           <button id="roomStart" class="btn primary">Start race</button>
         </div>
         <p id="roomWait" class="wait"></p>
@@ -343,7 +454,10 @@
         <div class="kicker">Career over</div>
         <h2 id="goTitle">Broke</h2>
         <p id="goText"></p>
-        <button id="goBtn" class="btn primary">New career</button>
+        <div class="row">
+          <button id="goBtn" class="btn primary">New career</button>
+          <button id="goTitleBtn" class="btn small">Title screen</button>
+        </div>
       </div>
     </div>
 

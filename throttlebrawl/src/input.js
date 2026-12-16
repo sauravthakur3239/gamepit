@@ -1,95 +1,210 @@
-// Keyboard, gamepad and touch merged into one riding state plus one-shot actions (attacks, nitro, menus).
+// Keyboard, gamepad and touch merged into one riding state plus one-shot / charge actions.
 import { clamp } from './sim/util.js';
 
 const KEYMAP = {
-  KeyQ: 'attackL',
-  KeyZ: 'attackL',
-  KeyJ: 'attackL',
-  KeyE: 'attackR',
-  KeyC: 'attackR',
-  KeyL: 'attackR',
   KeyX: 'kick',
   KeyK: 'kick',
   Space: 'nitro',
   ShiftLeft: 'nitro',
   ShiftRight: 'nitro',
-  Escape: 'pause',
+  Escape: 'esc',
   KeyP: 'pause',
   KeyV: 'cam',
   KeyM: 'mirror',
   Enter: 'confirm',
 };
-const PAD = { 0: 'kick', 1: 'attackR', 2: 'attackL', 3: 'nitro', 4: 'attackL', 5: 'attackR', 8: 'cam', 9: 'pause' };
+
+const PAD_ONCE = {
+  0: 'kick',
+  3: 'nitro',
+  8: 'cam',
+  9: 'pause',
+};
+
+const CHARGE_DELAY = 0.16;
+const CHARGE_SPAN = 0.55;
+const PAD_DZ = 0.12;
 
 export class Input {
   constructor(touchRoot) {
+    this.touchRoot = touchRoot || null;
     this.keys = new Set();
     this.actions = new Set();
     this.steer = 0;
     this.throttle = 0;
     this.brake = 0;
+    this.block = false;
+    this.wheelie = false;
+    this.lookBack = false;
+    this.chargeL = false;
+    this.chargeR = false;
+    this.chargeAmtL = 0;
+    this.chargeAmtR = 0;
     this.kbSteer = 0;
-    this.padPrev = [];
+    this.padPrev = new Map();
+    this.activePad = -1;
     this.usingPad = false;
     this.autoGas = false;
-    this.touch = { steer: 0, id: null, x0: 0, gas: false, brake: false };
+    this._knobX = 0;
+    this._atkState = {
+      L: { held: false, t: 0, charging: false },
+      R: { held: false, t: 0, charging: false },
+    };
+    this.touch = {
+      steer: 0,
+      id: null,
+      x0: 0,
+      span: 64,
+      gas: false,
+      brake: false,
+      block: false,
+      wheelie: false,
+      lookBack: false,
+      attackL: false,
+      attackR: false,
+    };
+
     addEventListener('keydown', (e) => {
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') {
+        if (e.code === 'Escape') {
+          e.target.blur();
+          this.actions.add('esc');
+        }
+        return;
+      }
       if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
       if (!e.repeat && KEYMAP[e.code]) this.actions.add(KEYMAP[e.code]);
       this.keys.add(e.code);
       this.usingPad = false;
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
-    addEventListener('blur', () => this.keys.clear());
+    addEventListener('blur', () => this.resetAll());
     if (touchRoot) this.bindTouch(touchRoot);
   }
 
   bindTouch(root) {
     const ts = this.touch;
     const pad = root.querySelector('#tSteer');
-    const knob = root.querySelector('#tKnob');
-    this.knob = knob;
-    pad.addEventListener('pointerdown', (e) => {
-      ts.id = e.pointerId;
-      ts.x0 = e.clientX;
-      ts.steer = 0;
-      pad.setPointerCapture(e.pointerId);
-      e.preventDefault();
-    });
-    pad.addEventListener('pointermove', (e) => {
-      if (e.pointerId !== ts.id) return;
-      ts.steer = clamp((e.clientX - ts.x0) / 70, -1, 1);
-    });
-    const release = (e) => {
-      if (e.pointerId !== ts.id) return;
-      ts.id = null;
-      ts.steer = 0;
-    };
-    pad.addEventListener('pointerup', release);
-    pad.addEventListener('pointercancel', release);
-    for (const el of root.querySelectorAll('[data-hold]')) {
-      const key = el.dataset.hold;
-      el.addEventListener('pointerdown', (e) => {
-        ts[key] = true;
-        el.classList.add('on');
-        el.setPointerCapture(e.pointerId);
+    this.knob = root.querySelector('#tKnob');
+    if (pad) {
+      pad.addEventListener('pointerdown', (e) => {
+        ts.id = e.pointerId;
+        ts.x0 = e.clientX;
+        const r = pad.getBoundingClientRect();
+        ts.span = Math.max(44, Math.min(68, r.width * 0.34));
+        ts.steer = 0;
+        try {
+          pad.setPointerCapture(e.pointerId);
+        } catch {
+          /* ignore synthetic pointer events */
+        }
         e.preventDefault();
       });
-      const up = () => {
+      pad.addEventListener('pointermove', (e) => {
+        if (e.pointerId !== ts.id) return;
+        if (e.clientX <= 14) ts.steer = -1;
+        else ts.steer = clamp((e.clientX - ts.x0) / ts.span, -1, 1);
+      });
+      const release = (e) => {
+        if (e.pointerId !== ts.id) return;
+        ts.id = null;
+        ts.steer = 0;
+      };
+      pad.addEventListener('pointerup', release);
+      pad.addEventListener('pointercancel', release);
+    }
+
+    for (const el of root.querySelectorAll('[data-hold]')) {
+      const key = el.dataset.hold;
+      let pid = null;
+      el.addEventListener('pointerdown', (e) => {
+        pid = e.pointerId;
+        ts[key] = true;
+        el.classList.add('on');
+        try {
+          el.setPointerCapture(e.pointerId);
+        } catch {
+          /* ignore */
+        }
+        e.preventDefault();
+      });
+      const up = (e) => {
+        if (pid !== null && e.pointerId !== pid) return;
+        pid = null;
         ts[key] = false;
         el.classList.remove('on');
       };
       el.addEventListener('pointerup', up);
       el.addEventListener('pointercancel', up);
     }
+
     for (const el of root.querySelectorAll('[data-act]')) {
-      el.addEventListener('pointerdown', (e) => {
-        this.actions.add(el.dataset.act);
-        el.classList.add('on');
-        setTimeout(() => el.classList.remove('on'), 120);
-        e.preventDefault();
-      });
+      const act = el.dataset.act;
+      if (act === 'attackL' || act === 'attackR') {
+        let pid = null;
+        el.addEventListener('pointerdown', (e) => {
+          pid = e.pointerId;
+          ts[act] = true;
+          el.classList.add('on');
+          try {
+            el.setPointerCapture(e.pointerId);
+          } catch {
+            /* ignore */
+          }
+          e.preventDefault();
+        });
+        const up = (e) => {
+          if (pid !== null && e.pointerId !== pid) return;
+          pid = null;
+          ts[act] = false;
+          el.classList.remove('on');
+        };
+        el.addEventListener('pointerup', up);
+        el.addEventListener('pointercancel', up);
+      } else {
+        el.addEventListener('pointerdown', (e) => {
+          this.actions.add(act);
+          el.classList.add('on');
+          setTimeout(() => el.classList.remove('on'), 120);
+          e.preventDefault();
+        });
+      }
+    }
+  }
+
+  resetAll() {
+    this.keys.clear();
+    this.actions.clear();
+    this.kbSteer = 0;
+    this.steer = 0;
+    this.throttle = 0;
+    this.brake = 0;
+    this.block = false;
+    this.wheelie = false;
+    this.lookBack = false;
+    this.chargeL = false;
+    this.chargeR = false;
+    this.chargeAmtL = 0;
+    this.chargeAmtR = 0;
+    this._atkState.L = { held: false, t: 0, charging: false };
+    this._atkState.R = { held: false, t: 0, charging: false };
+    this.padPrev.clear();
+    const ts = this.touch;
+    ts.steer = 0;
+    ts.id = null;
+    ts.gas = false;
+    ts.brake = false;
+    ts.block = false;
+    ts.wheelie = false;
+    ts.lookBack = false;
+    ts.attackL = false;
+    ts.attackR = false;
+    if (this.touchRoot) {
+      for (const el of this.touchRoot.querySelectorAll('.on')) el.classList.remove('on');
+    }
+    if (this.knob && this._knobX !== 0) {
+      this._knobX = 0;
+      this.knob.style.transform = 'translateX(0px)';
     }
   }
 
@@ -100,51 +215,157 @@ export class Input {
     }
     return false;
   }
+
   clear() {
     this.actions.clear();
   }
 
+  _stepHoldAttack(side, held, dt) {
+    const st = this._atkState[side];
+    const chargeAct = side === 'L' ? 'chargeL' : 'chargeR';
+    const amtKey = side === 'L' ? 'chargeAmtL' : 'chargeAmtR';
+    const atkName = side === 'L' ? 'attackL' : 'attackR';
+    const relName = side === 'L' ? 'releaseL' : 'releaseR';
+    if (held) {
+      if (!st.held) {
+        st.held = true;
+        st.t = 0;
+        st.charging = false;
+      } else {
+        st.t += dt;
+        if (st.t >= CHARGE_DELAY) st.charging = true;
+      }
+      this[chargeAct] = st.charging;
+      this[amtKey] = st.charging ? clamp((st.t - CHARGE_DELAY) / CHARGE_SPAN, 0, 1) : 0;
+    } else if (st.held) {
+      if (st.charging) this.actions.add(relName);
+      else this.actions.add(atkName);
+      st.held = false;
+      st.t = 0;
+      st.charging = false;
+      this[chargeAct] = false;
+      this[amtKey] = 0;
+    } else {
+      this[chargeAct] = false;
+      this[amtKey] = 0;
+    }
+  }
+
   update(dt) {
     const k = this.keys;
-    const left = k.has('KeyA') || k.has('ArrowLeft'),
-      right = k.has('KeyD') || k.has('ArrowRight');
+    const left = k.has('KeyA') || k.has('ArrowLeft');
+    const right = k.has('KeyD') || k.has('ArrowRight');
     const dir = (right ? 1 : 0) - (left ? 1 : 0);
-    if (dir)
+    if (dir) {
       this.kbSteer = clamp(this.kbSteer + dir * dt * (Math.sign(dir) !== Math.sign(this.kbSteer) ? 9 : 5), -1, 1);
-    else this.kbSteer -= Math.sign(this.kbSteer) * Math.min(Math.abs(this.kbSteer), dt * 8);
+    } else {
+      this.kbSteer -= Math.sign(this.kbSteer) * Math.min(Math.abs(this.kbSteer), dt * 8);
+    }
+
     let steer = this.kbSteer;
     let thr = k.has('KeyW') || k.has('ArrowUp') ? 1 : 0;
     let brk = k.has('KeyS') || k.has('ArrowDown') ? 1 : 0;
+    let heldL = k.has('KeyQ') || k.has('KeyZ') || k.has('KeyJ');
+    let heldR = k.has('KeyE') || k.has('KeyC') || k.has('KeyL');
+    let block = k.has('KeyF');
+    let wheelie = k.has('KeyR');
+    let lookBack = k.has('KeyB');
 
+    // Poll all connected gamepads cleanly without locking out secondary pads
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    let chosen = null;
     for (const p of pads) {
       if (!p || !p.connected) continue;
       const b = (i) => (p.buttons[i] ? p.buttons[i].value : 0);
-      const sx = Math.abs(p.axes[0] || 0) < 0.12 ? 0 : p.axes[0];
-      if (sx || b(7) > 0.05 || b(6) > 0.05 || p.buttons.some((x) => x.pressed)) this.usingPad = true;
-      if (!this.usingPad) continue;
-      if (sx) steer = Math.sign(sx) * Math.min(1, Math.abs(sx) * 1.15);
+      const ax0 = p.axes[0] || 0;
+      const ax3 = p.axes[3] || 0;
+      const active =
+        Math.abs(ax0) > PAD_DZ ||
+        Math.abs(ax3) > 0.45 ||
+        b(7) > 0.05 ||
+        b(6) > 0.05 ||
+        p.buttons.some((x) => x.pressed);
+      if (active) {
+        this.usingPad = true;
+        this.activePad = p.index;
+        chosen = p;
+        break;
+      }
+      if (this.usingPad && p.index === this.activePad) chosen = p;
+    }
+
+    if (this.usingPad && !chosen) {
+      this.padPrev.delete(this.activePad);
+      for (const p of pads) {
+        if (p && p.connected) {
+          this.activePad = p.index;
+          chosen = p;
+          break;
+        }
+      }
+      if (!chosen) {
+        this.activePad = -1;
+        this.usingPad = false;
+      }
+    }
+
+    if (this.usingPad && chosen) {
+      const p = chosen;
+      const b = (i) => (p.buttons[i] ? p.buttons[i].value : 0);
+      const rawX = p.axes[0] || 0;
+      const sx =
+        Math.abs(rawX) < PAD_DZ ? 0 : Math.sign(rawX) * clamp(((Math.abs(rawX) - PAD_DZ) / (1 - PAD_DZ)) * 1.08, 0, 1);
+      if (sx) steer = sx;
       if (b(14) > 0.5) steer = -1;
       if (b(15) > 0.5) steer = 1;
       thr = Math.max(thr, b(7), b(12) > 0.5 ? 1 : 0);
       brk = Math.max(brk, b(6), b(13) > 0.5 ? 1 : 0);
-      for (const i in PAD) {
-        const pressed = b(i) > 0.5;
-        if (pressed && !this.padPrev[i]) this.actions.add(PAD[i]);
-        this.padPrev[i] = pressed;
+      if (b(2) > 0.5 || b(4) > 0.5) heldL = true;
+      if (b(1) > 0.5 || b(5) > 0.5) heldR = true;
+      if (b(10) > 0.5) block = true;
+      const ry = p.axes[3] || 0;
+      if (ry < -0.55) wheelie = true;
+      if (ry > 0.55 || b(11) > 0.5) lookBack = true;
+
+      let prev = this.padPrev.get(p.index);
+      if (!prev) {
+        prev = [];
+        this.padPrev.set(p.index, prev);
       }
-      break;
+      for (const i in PAD_ONCE) {
+        const pressed = b(i) > 0.5;
+        if (pressed && !prev[i]) this.actions.add(PAD_ONCE[i]);
+        prev[i] = pressed;
+      }
     }
 
     const ts = this.touch;
     if (ts.id !== null) steer = ts.steer;
     if (ts.gas) thr = 1;
     if (ts.brake) brk = 1;
+    if (ts.attackL) heldL = true;
+    if (ts.attackR) heldR = true;
+    if (ts.block) block = true;
+    if (ts.wheelie) wheelie = true;
+    if (ts.lookBack) lookBack = true;
     if (this.autoGas && !brk) thr = 1;
-    if (this.knob) this.knob.style.transform = `translateX(${(ts.id !== null ? ts.steer : 0) * 46}px)`;
+
+    if (this.knob) {
+      const kx = Math.round((ts.id !== null ? ts.steer : 0) * 46);
+      if (kx !== this._knobX) {
+        this._knobX = kx;
+        this.knob.style.transform = `translateX(${kx}px)`;
+      }
+    }
+
+    this._stepHoldAttack('L', heldL, dt);
+    this._stepHoldAttack('R', heldR, dt);
 
     this.steer = steer;
     this.throttle = thr;
     this.brake = brk;
+    this.block = block;
+    this.wheelie = wheelie;
+    this.lookBack = lookBack;
   }
 }
