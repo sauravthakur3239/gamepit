@@ -6,9 +6,9 @@ import { BikeModel, carGeos, carPaint, carSharedMats, weaponGeo, vcMat } from '.
 import { blobShadow } from './shadow.js';
 import { clamp, lerp } from './sim/util.js';
 
-const NEAR = 660;
-const CAR_AHEAD = 660;
-const CAR_BEHIND = 460;
+const NEAR = 720;
+const CAR_AHEAD = 720;
+const CAR_BEHIND = 720;
 
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -436,6 +436,7 @@ export class RaceView {
       depthWrite: false,
     });
     this.pickupPrevTaken = new Set();
+    this.hitDestructibles = new Set();
     for (let i = 0; i < 12; i++) {
       const grp = new THREE.Group();
       const ring = new THREE.Mesh(this.pickupRingGeo, this.pickupRingMat);
@@ -630,6 +631,7 @@ export class RaceView {
         m.setBraking(r.ctl.brake > 0.12 || (!sim.started && r.v < 0.2));
         m.setNitro(r.nitroT > 0, time);
         m.headPool.visible = this.isDusk && !r.air && distZ < 180;
+        if (m.headPoolPivot) m.headPoolPivot.rotation.x = st.wheelieVis * 0.45 - st.diveVis;
 
         // independent ground-hugging bike shadow that shrinks & fades cleanly when airborne
         t.toWorld(r.z, r.x, 0, m.shadow.position);
@@ -648,10 +650,11 @@ export class RaceView {
           wheelie: st.wheelieVis,
           hitT: r.hitT || 0,
           blockT: r.blockT || 0,
-          charge: r.charge || 0,
+          charge: r.atk ? r.atk.charge || 0 : r.charge || 0,
+          chargeSide: r.chargeSide || (r.ctl?.chargeL ? -1 : r.ctl?.chargeR ? 1 : 1),
           crouch,
         });
-        if (!r.atk && m.weaponMesh) m.weaponTo(1);
+        if (!r.atk && !(r.charge > 0.05) && m.weaponMesh) m.weaponTo(1);
 
         // continuous riding FX (skid marks, offroad dust, engine damage smoke, rev exhaust)
         if (isVisibleClose && !r.air) {
@@ -908,12 +911,37 @@ export class RaceView {
       this.pickupPool[i].grp.visible = false;
     }
 
-    // start gantry lights (visible near grid)
+    // destructible prop debris bursts when sim marks d.hit = true
+    const dests = sim.layout?.destructibles;
+    if (dests) {
+      for (let i = 0; i < dests.length; i++) {
+        const d = dests[i];
+        if (d.hit && !this.hitDestructibles.has(d)) {
+          this.hitDestructibles.add(d);
+          if (Math.abs(d.z - camZ) < 180) {
+            t.toWorld(d.z, d.x, d.y || 0, _v);
+            const dk = d.kind || d.type;
+            const col = dk === 'cone' ? '#ff5a18' : dk === 'barrel' ? '#e65018' : '#9c6e3b';
+            this.fx.emitDebris(_v.x, _v.y + 0.35, _v.z, 0, 3.8, 8, 12, col);
+            this.fx.emitPuff(_v.x, _v.y + 0.3, _v.z, 0, 1.4, 0, 0.85, 0.45, _c.set('#b8b4aa'));
+          }
+        }
+      }
+    }
+
+    // start gantry lights (sequential 3-2-1 red countdown -> all green on GO!)
     this.startLampsGrp.visible = camZ < 190;
     if (this.startLampsGrp.visible) {
-      const started = !!sim.started;
-      for (let i = 0; i < this.startLamps.length; i++) {
-        this.startLamps[i].material = started ? this.startMatGo : this.startMatRed;
+      if (sim.started) {
+        for (let i = 0; i < this.startLamps.length; i++) this.startLamps[i].material = this.startMatGo;
+      } else if (typeof sim.countdown === 'number' && Number.isFinite(sim.countdown)) {
+        const left = sim.countdown - 0.6;
+        const lit = left > 3 ? 0 : left > 2 ? 1 : left > 1 ? 2 : left > 0 ? 3 : 4;
+        for (let i = 0; i < this.startLamps.length; i++) {
+          this.startLamps[i].material = i < lit ? this.startMatRed : this.startMatOff;
+        }
+      } else {
+        for (let i = 0; i < this.startLamps.length; i++) this.startLamps[i].material = this.startMatRed;
       }
     }
 
@@ -935,6 +963,8 @@ export class RaceView {
 
     for (const slot of this.pickupPool) this.scene.remove(slot.grp);
     this.pickupPool.length = 0;
+    this.pickupPrevTaken.clear();
+    this.hitDestructibles.clear();
     this.pickupRingGeo.dispose();
     this.pickupRingMat.dispose();
 

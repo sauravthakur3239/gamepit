@@ -448,13 +448,15 @@ export class BikeModel {
     this.nitroR.visible = false;
     this.lean.add(this.nitroL, this.nitroR);
 
-    // subtle headlight ground pool (on bike root/lean or world; attached to root when grounded)
+    // subtle headlight ground pool (pivot at axle-center cancels wheelie/dive pitch so beam hugs tarmac)
+    this.headPoolPivot = new THREE.Group();
     this.headPool = new THREE.Mesh(sh.poolGeo, sh.headPoolMat);
     this.headPool.scale.set(2.4, 1, 7.5);
     this.headPool.position.set(0, 0.05, 4.4);
     this.headPool.renderOrder = 2;
     this.headPool.visible = false;
-    this.root.add(this.headPool);
+    this.headPoolPivot.add(this.headPool);
+    this.root.add(this.headPoolPivot);
 
     // police strobes & ground light pool (shared geometries & materials!)
     if (cop) {
@@ -631,8 +633,19 @@ export class BikeModel {
       rider.position.set(-lean * 0.14, 0.8, -0.22);
       torso.rotation.z = lean * 0.18;
 
-      // idle weapon held slightly up/out so it doesn't poke through fairing
-      if (!atk && this.weaponMesh) {
+      // idle weapon or active hold-to-charge windup before release
+      if (!atk && charge > 0.05) {
+        const side = opts?.chargeSide || 1;
+        const s = -side;
+        const arm = side > 0 ? armR : armL;
+        const fore = side > 0 ? foreR : foreL;
+        const ch = Math.min(1, charge);
+        if (this.weaponMesh) this.weaponTo(side);
+        arm.rotation.set(-1.1 - ch * 0.6, s * (0.35 + ch * 0.25), 0);
+        fore.rotation.set(-0.95 + ch * 0.15, 0, 0);
+        torso.rotation.y = -s * (0.18 + ch * 0.22);
+        head.rotation.y = s * 0.35;
+      } else if (!atk && this.weaponMesh) {
         this.weaponTo(1);
         armR.rotation.set(0.18, -0.24, 0);
         foreR.rotation.set(-0.78, 0, 0);
@@ -1086,13 +1099,16 @@ export function propGeos(def) {
   bands.push(box(0.45, 0.08, 0.45, '#3a3e46', 0.1, 1.04, 0.1)); // rooftop HVAC / penthouse
   g.building = merge(bands);
 
-  // launch ramp (4.4m long x 3.0m wide x 0.9m high wedge along +Z)
+  // launch ramp (5.0m long x 3.0m wide x 0.95m high wedge along +Z, matching sim/layout.js)
+  const rampA = Math.atan2(0.95, 5.0);
   g.ramp = merge([
-    box(3.0, 0.12, 4.4, '#6e4e2e', 0, 0.45, 0, -0.205, 0, 0),
-    box(2.8, 0.04, 0.7, '#f2c222', 0, 0.84, 1.65, -0.205, 0, 0),
-    box(2.8, 0.04, 0.5, '#e83424', 0, 0.64, 0.65, -0.205, 0, 0),
-    box(0.22, 0.85, 0.28, '#4a3620', -1.3, 0.42, 1.85),
-    box(0.22, 0.85, 0.28, '#4a3620', 1.3, 0.42, 1.85),
+    box(3.0, 0.12, 5.09, '#6e4e2e', 0, 0.435, 0, -rampA, 0, 0),
+    box(2.8, 0.04, 0.72, '#f2c222', 0, 0.844, 1.915, -rampA, 0, 0),
+    box(2.8, 0.04, 0.54, '#e83424', 0, 0.62, 0.737, -rampA, 0, 0),
+    box(0.24, 0.9, 0.3, '#4a3620', -1.32, 0.45, 2.25),
+    box(0.24, 0.9, 0.3, '#4a3620', 1.32, 0.45, 2.25),
+    box(0.22, 0.56, 0.26, '#4a3620', -1.32, 0.28, 0.7),
+    box(0.22, 0.56, 0.26, '#4a3620', 1.32, 0.28, 0.7),
   ]);
 
   // surface hazards & destructible props

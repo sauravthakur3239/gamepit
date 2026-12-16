@@ -15,6 +15,7 @@ const _n = new THREE.Vector3();
 const _c = new THREE.Color();
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
+const _e = new THREE.Euler(0, 0, 0, 'YXZ');
 const _s = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 
@@ -25,6 +26,8 @@ const _tCol = new Float32Array(MAX_TERRAIN_VERTS * 3);
 const _tNor = new Float32Array(MAX_TERRAIN_VERTS * 3);
 
 const ROAD_HAZARDS = new Set(['ramp', 'oil', 'gravel', 'cone', 'barrel', 'crate']);
+const SLOPE_ALIGNED = new Set(['ramp', 'oil', 'gravel']);
+const DESTRUCTIBLES = new Set(['cone', 'barrel', 'crate']);
 
 function roadTexture(def) {
   const id = def.id;
@@ -541,11 +544,14 @@ export class World {
       if (chevrons.length) byType.set('chevron', chevrons);
     }
 
+    const destructibles = [];
     for (const [type, items] of byType) {
       const geo = this.props[type];
       if (!geo || !items.length) continue;
       const mesh = new THREE.InstancedMesh(geo, vcMat, items.length);
       const isRoad = ROAD_HAZARDS.has(type) || type === 'building';
+      const pitchSlope = SLOPE_ALIGNED.has(type);
+      const isDestructible = DESTRUCTIBLES.has(type);
       for (let i = 0; i < items.length; i++) {
         const p = items[i];
         let py = p.y;
@@ -553,14 +559,21 @@ export class World {
           py = this.terrainYAt(p.x < 0 ? -1 : 1, Math.abs(p.x), p.z) - 0.08;
         }
         worldPt(t, p.z, p.x, py, _v);
-        _q.setFromAxisAngle(_up, t.yawAt(p.z) + p.rot);
+        if (pitchSlope) {
+          _e.set(-Math.atan(smoothSlope(t, p.z)), t.yawAt(p.z) + p.rot, 0, 'YXZ');
+          _q.setFromEuler(_e);
+        } else {
+          _q.setFromAxisAngle(_up, t.yawAt(p.z) + p.rot);
+        }
         _m.compose(_v, _q, _s.set(p.sx || 1, p.sy || 1, p.sz || 1));
         mesh.setMatrixAt(i, _m);
         if (p.color) mesh.setColorAt(i, _c.set(p.color));
+        if (isDestructible) destructibles.push({ prop: p, mesh, idx: i, hidden: false });
       }
       mesh.computeBoundingSphere();
       g.add(mesh);
     }
+    if (destructibles.length) g.userData.destructibles = destructibles;
 
     // city streetlamp warm ground pools (1 InstancedMesh draw call per chunk)
     if (lamps.length && this.lampPoolGeo) {
@@ -918,6 +931,21 @@ export class World {
           }
         });
         this.chunks.delete(i);
+      }
+    }
+
+    // hide destructible prop instances as soon as sim marks prop.hit = true
+    for (const [, g] of this.chunks) {
+      const dests = g.userData.destructibles;
+      if (!dests) continue;
+      for (let i = 0; i < dests.length; i++) {
+        const d = dests[i];
+        if (!d.hidden && d.prop.hit) {
+          _m.makeScale(0, 0, 0);
+          d.mesh.setMatrixAt(d.idx, _m);
+          d.mesh.instanceMatrix.needsUpdate = true;
+          d.hidden = true;
+        }
       }
     }
 
