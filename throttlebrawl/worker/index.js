@@ -130,6 +130,7 @@ export class RaceRoom extends DurableObject {
     } catch {
       return;
     }
+    if (!m || typeof m !== 'object') return;
     switch (m.t) {
       case 'hi': {
         if (m.v !== PROTO) return this.send(p, { t: 'old' });
@@ -165,31 +166,46 @@ export class RaceRoom extends DurableObject {
         if (!r || !Array.isArray(m.d) || m.d.length < 21) return;
         const nums = m.d.map(Number);
         for (let i = 0; i < nums.length; i++) if (!Number.isFinite(nums[i])) return;
-        p.lastState = Date.now();
+        const now = Date.now();
+        p.lastState = now;
         if (r.state === 'busted') return;
-        nums[0] = clamp(nums[0], -60, this.sim.track.end + 50);
+        const maxZ = this.sim.track.end + 50;
+        nums[0] = clamp(nums[0], -60, maxZ);
         nums[1] = clamp(nums[1], -40, 40);
         nums[2] = clamp(nums[2], 0, 140);
         nums[3] = clamp(nums[3], -40, 40);
         nums[6] = clamp(nums[6] | 0, 0, STATES.length - 1);
-        nums[15] = Math.max(0, nums[15]);
+        nums[7] = clamp(nums[7], -60, maxZ);
+        nums[8] = clamp(nums[8], -40, 40);
+        nums[9] = clamp(nums[9], -100, 300);
+        nums[10] = clamp(nums[10], -100, 100);
+        nums[11] = clamp(nums[11], -60, maxZ);
+        nums[12] = clamp(nums[12], -40, 40);
+        nums[15] = Math.max(r.dmg, Math.max(0, nums[15]));
+        if (r.wrecked || nums[15] >= r.armor) {
+          r.wrecked = true;
+          r.out = true;
+          if (nums[6] === 0) nums[6] = STATES.indexOf('wreck');
+        }
         if (r.koLockAt && this.sim.time < r.koLockAt && nums[6] === 0) return;
         if (nums[6] !== 0) r.koLockAt = 0;
         const wasDown = !r.riding;
         const fin = unpackMotion(r, nums);
+        if (r.state === 'wreck') r.out = true;
         if (Math.abs(r.z - p.startZ) > 6 || r.v > 2 || Math.abs(r.x - p.startX) > 0.5 || !r.riding) p.active = true;
         // the report is a little old: move it on to now
-        const age = Math.max(0, Math.min(0.5, (Date.now() - (m.at || Date.now())) / 1000));
+        const at = typeof m.at === 'number' && Number.isFinite(m.at) ? m.at : now;
+        const age = Math.max(0, Math.min(0.5, (now - at) / 1000));
         if (r.riding) r.z += r.v * age;
         if (wasDown && r.riding && r.health <= 0) {
           const cap = Math.max(r.maxHealth * 0.4, r.maxHealth * (1 - (r.injuries || 0) * 0.15));
           r.health = Math.round(cap);
         }
-        if (fin && !r.finished) {
+        if (fin && !r.finished && !r.wrecked) {
           r.finished = true;
           const over = Math.max(0, r.z - this.sim.track.length);
           r.finishTime = Math.max(0, this.sim.time - over / Math.max(10, r.v));
-          if (!this.firstFinish) this.firstFinish = Date.now();
+          if (!this.firstFinish) this.firstFinish = now;
         }
         break;
       }
@@ -373,7 +389,19 @@ export class RaceRoom extends DurableObject {
         o = e.o && e.o.id;
       switch (e.type) {
         case 'hit':
-          out.push({ k: 'hit', a, o, kind: e.kind, w: e.weapon, push: e.push, slow: e.slow, h: e.health });
+          out.push({
+            k: 'hit',
+            a,
+            o,
+            kind: e.kind,
+            w: e.weapon,
+            push: e.push,
+            slow: e.slow,
+            h: e.health,
+            bikeDmg: Math.round((e.bikeDmg || 0) * 10) / 10,
+            dmg: e.o ? Math.round(e.o.dmg) : 0,
+            wrecked: !!e.wrecked,
+          });
           break;
         case 'ko':
           out.push({ k: 'ko', a, o, steal: e.steal, side: e.side });
@@ -385,7 +413,14 @@ export class RaceRoom extends DurableObject {
           out.push({ k: 'clash', a, o, x: Math.round(e.x * 10) / 10, z: Math.round(e.z * 10) / 10 });
           break;
         case 'block':
-          out.push({ k: 'block', a, o, side: e.side, dmg: Math.round(e.dmg) });
+          out.push({
+            k: 'block',
+            a,
+            o,
+            side: e.side,
+            dmg: Math.round(e.dmg),
+            push: Math.round((e.push || 0) * 100) / 100,
+          });
           break;
         case 'pickup':
           out.push({ k: 'pickup', a, w: e.weapon });

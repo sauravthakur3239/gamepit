@@ -294,7 +294,7 @@ export class Layout {
       const rz = clamp(baseZ + (rnd() - 0.5) * 260, 260, t.length - 220);
       if (Math.abs(t.curveAt(rz)) > 0.0045) continue;
       const rx = rampLane[Math.floor(rnd() * rampLane.length)];
-      const ramp = { id: this.ramps.length, z: rz, x: rx, len: 7.0, wid: 2.8, height: 1.15 };
+      const ramp = { id: this.ramps.length, z: rz, x: rx, len: 5.0, wid: 2.8, height: 0.95 };
       this.ramps.push(ramp);
       const rs = t.seg(rz);
       for (let k = Math.max(0, rs - 1); k <= Math.min(t.N - 1, rs + 1); k++) {
@@ -353,13 +353,8 @@ export class Layout {
         const px = clamp(baseX + (rnd() - 0.5) * 0.8, -SHOULDER + 0.4, SHOULDER - 0.4);
         const py = this.groundOffset(pz, px);
         const id = this.destructibles.length;
-        const prop = { id, kind: pkind, z: pz, x: px, r: DESTRUCTIBLE[pkind].r };
-        this.destructibles.push(prop);
         const ps = t.seg(pz);
-        for (let k = Math.max(0, ps - 1); k <= Math.min(t.N - 1, ps + 1); k++) {
-          (this.destructiblesBySeg[k] ||= []).push(prop);
-        }
-        placements[Math.min(this.nChunks - 1, Math.floor(ps / CH))].push({
+        const placement = {
           id,
           type: pkind,
           z: pz,
@@ -369,7 +364,14 @@ export class Layout {
           sx: 1,
           sy: 1,
           sz: 1,
-        });
+          hit: false,
+        };
+        const prop = { id, kind: pkind, z: pz, x: px, r: DESTRUCTIBLE[pkind].r, hit: false, placement };
+        this.destructibles.push(prop);
+        for (let k = Math.max(0, ps - 1); k <= Math.min(t.N - 1, ps + 1); k++) {
+          (this.destructiblesBySeg[k] ||= []).push(prop);
+        }
+        placements[Math.min(this.nChunks - 1, Math.floor(ps / CH))].push(placement);
       }
     }
   }

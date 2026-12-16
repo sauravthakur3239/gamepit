@@ -412,7 +412,11 @@ export class RaceSim {
     let write = 0;
     for (let i = 0; i < this.pickups.length; i++) {
       const p = this.pickups[i];
-      if (!p.taken && write < 20) this.pickups[write++] = p;
+      if (!p.taken) this.pickups[write++] = p;
+    }
+    if (write > 20) {
+      this.pickups.copyWithin(0, write - 20, write);
+      write = 20;
     }
     this.pickups.length = write;
   }
@@ -511,6 +515,14 @@ export class RaceSim {
     return this.traffic.forEachNear(r.z + 3.5, r.z + 28, (c) => c.v > 0 && Math.abs(c.x - r.x) < c.wid * 0.5 + 0.55);
   }
 
+  _shouldLaunch(z, v) {
+    const t = this.track;
+    const T = 0.05;
+    const y0 = t.heightAt(z);
+    const vy0 = v * t.slopeAt(z);
+    return y0 + vy0 * T - 0.5 * G * T * T > t.heightAt(z + v * T) + 0.025;
+  }
+
   // ---------- riding physics ----------
   ride(r, dt) {
     const t = this.track;
@@ -577,6 +589,7 @@ export class RaceSim {
     const chatter = r.offroad === 2 && !r.air && r.v > 8 ? Math.sin(r.z * 1.7) * 0.45 : 0;
     r.x += (r.vx + (r.air ? 0 : drift) + r.push + chatter) * dt;
     r.push = dampStep(r.push, 0, this._d.d35);
+    const prevZ = r.z;
     r.z += r.v * dt;
 
     const shockWobble = r.shockT > 0 ? Math.sin(this.time * 34) * 0.14 : 0;
@@ -585,7 +598,7 @@ export class RaceSim {
       clamp(c * r.v * r.v * 0.03 + (r.vx / Math.max(1, sr)) * 0.35 + r.push * 0.05 + shockWobble, -0.85, 0.85),
       this._d.d8,
     );
-    r.steerAngle = dampStep(r.steerAngle, clamp(r.ctl.steer * 0.42 - c * r.v * 0.08, -0.5, 0.5), this._d.d14);
+    r.steerAngle = dampStep(r.steerAngle, clamp(-r.ctl.steer * 0.22 + r.lean * 0.1, -0.5, 0.5), this._d.d14);
 
     const hardBrake = !r.air && r.ctl.brake > 0.3 && r.v > 14 ? r.ctl.brake : 0;
     const hardSlide =
@@ -595,45 +608,62 @@ export class RaceSim {
     const targetSkid = Math.max(hardBrake, hardSlide, r.spinT > 0 ? 0.9 : 0, r.shockT > 0.2 ? 0.6 : 0);
     r.skid = dampStep(r.skid, targetSkid, this._d.d8);
 
-    // vertical: framerate-independent launch horizon + ramps
+    // vertical: framerate-independent crest horizon + swept ramp launch
     const L = this.layout;
     const baseRoadY = t.heightAt(r.z);
-    const ramp = !r.air ? L.rampAt(r.z, r.x) : null;
+    const slopeNow = t.slopeAt(r.z);
+    const ramp = !r.air ? L.rampAt(r.z, r.x) || L.rampAt(prevZ, r.x) : null;
     let surfY = baseRoadY;
     let rampSlope = 0;
+    let launchedRamp = false;
     if (ramp) {
-      const u = clamp((r.z - (ramp.z - ramp.len * 0.5)) / ramp.len, 0, 1);
-      surfY += u * ramp.height;
+      const startZ = ramp.z - ramp.len * 0.5;
+      const endZ = ramp.z + ramp.len * 0.5;
       rampSlope = ramp.height / ramp.len;
-      if (u >= 0.92 && r.v > 16) {
+      if (r.z >= endZ - 0.15 && r.v > 16) {
+        const dtAir = clamp((r.z - endZ) / Math.max(1, r.v), 0, dt);
+        const lipY = t.heightAt(endZ) + ramp.height;
+        const launchVy = r.v * (t.slopeAt(endZ) + rampSlope);
         r.air = true;
-        r.airT = 0;
-        r.yb = surfY;
-        r.vy = Math.max(r.vy, r.v * (slope + rampSlope));
+        r.airT = dtAir;
+        r.yb = lipY + launchVy * dtAir - 0.5 * G * dtAir * dtAir;
+        r.vy = launchVy - G * dtAir;
+        launchedRamp = true;
+      } else {
+        const u = clamp((r.z - startZ) / ramp.len, 0, 1);
+        surfY += u * ramp.height;
       }
     }
     if (!r.air) {
-      const T = 0.05;
-      const futureY = t.heightAt(r.z + r.v * T);
-      const ballisticFuture = surfY + r.vy * T - 0.5 * G * T * T;
-      if (!ramp && ballisticFuture > futureY + 0.025 && r.v > 18) {
+      if (!ramp && r.v > 18 && this._shouldLaunch(r.z, r.v)) {
+        let lo = prevZ,
+          hi = r.z;
+        for (let b = 0; b < 5; b++) {
+          const mid = 0.5 * (lo + hi);
+          if (this._shouldLaunch(mid, r.v)) hi = mid;
+          else lo = mid;
+        }
+        const zLaunch = hi;
+        const dtAir = clamp((r.z - zLaunch) / Math.max(1, r.v), 0, dt);
+        const y0 = t.heightAt(zLaunch);
+        const vy0 = r.v * t.slopeAt(zLaunch);
         r.air = true;
-        r.airT = 0;
-        r.yb = surfY + r.vy * dt - 0.5 * G * dt * dt;
-        r.vy -= G * dt;
+        r.airT = dtAir;
+        r.yb = y0 + vy0 * dtAir - 0.5 * G * dtAir * dtAir;
+        r.vy = vy0 - G * dtAir;
       } else {
-        r.vy = r.v * (slope + rampSlope);
+        r.vy = r.v * (slopeNow + rampSlope);
         r.yb = surfY;
       }
-    } else {
+    } else if (!launchedRamp) {
       r.airT += dt;
       r.yb += r.vy * dt - 0.5 * G * dt * dt;
       r.vy -= G * dt;
       if (r.yb <= baseRoadY) {
-        const impact = -r.vy + slope * r.v;
+        const impact = -r.vy + slopeNow * r.v;
         r.air = false;
         r.yb = baseRoadY;
-        r.vy = slope * r.v;
+        r.vy = slopeNow * r.v;
         r.landT = clamp(impact / 12, 0.15, 1);
         if (r.airT > 0.25) this.emit('land', { r, impact });
         if (impact > 9) {
@@ -665,6 +695,8 @@ export class RaceSim {
       const prop = L.destructibleAt(r.z, r.x, this._propHits);
       if (prop) {
         this._propHits.add(prop.id);
+        prop.hit = true;
+        if (prop.placement) prop.placement.hit = true;
         const spec = DESTRUCTIBLE[prop.kind];
         r.v *= spec.slow;
         r.dmg += spec.dmg * (r.isHuman ? 1 : 0.6);
@@ -834,7 +866,7 @@ export class RaceSim {
       if (r.st > wait) {
         r.state = r.wrecked ? 'wreck' : 'run';
         r.st = 0;
-        if (r.wrecked && !r.isHuman) r.out = true;
+        if (r.wrecked) r.out = true;
       }
     } else if (r.state === 'run') {
       if (r.isHuman && r.ctl && r.ctl.steer) {
@@ -1118,7 +1150,7 @@ export class RaceSim {
       const want = clamp(dz * 0.7, 0, r.top);
       r.ctl.throttle = r.v < want ? 1 : 0;
       r.ctl.brake = r.v > want + 1 ? 1 : 0;
-      r.ai.targetX = clamp(p.rx + (p.rx > 0 ? -1.4 : 1.4), -8, 8);
+      r.ai.targetX = clamp(p.rx + (p.rx > 0 ? -1.4 : 1.4), -12.5, 12.5);
       if (
         p.isHuman &&
         Math.abs(dz) < 9 &&
@@ -1129,10 +1161,9 @@ export class RaceSim {
         this.authority &&
         p.bustCool <= 0
       ) {
-        if (!p.remote) {
-          p.state = 'busted';
-          p.st = 0;
-        }
+        p.state = 'busted';
+        p.st = 0;
+        p.v = 0;
         p.bustCool = 1.8;
         this.emit('busted', { r, o: p });
       }
@@ -1164,7 +1195,8 @@ export class RaceSim {
   }
 
   startAttack(r, side, kick, charge = 0) {
-    const coolLimit = r.remote ? 0.05 : 0;
+    if (r.remote) r.blockT = 0;
+    const coolLimit = r.remote ? 0.09 : 0;
     if (r.atk || r.cool > coolLimit || !r.riding || r.air || r.blockT > 0) return false;
     const w = r.weapon && !kick ? WEAPONS[r.weapon] : null;
     const kind = kick ? 'kick' : w ? 'swing' : 'punch';
@@ -1267,7 +1299,7 @@ export class RaceSim {
       r.shockT = Math.max(r.shockT, 0.22);
       if (!o.remote) o.push += push;
       if (!r.remote) r.push -= k.side * 1.4;
-      this.emit('block', { r, o, side: k.side, dmg });
+      this.emit('block', { r, o, side: k.side, dmg, push });
       return;
     }
 
@@ -1281,8 +1313,9 @@ export class RaceSim {
       this.emit('steal', { r, o, weapon: steal });
     }
 
+    const appliedBikeDmg = bikeDmg * (o.isHuman ? 1 : 0.75);
     o.health = Math.max(0, o.health - dmg);
-    o.dmg += bikeDmg * (o.isHuman ? 1 : 0.75);
+    o.dmg += appliedBikeDmg;
     o.hitT = 0.3;
     o.lastHitBy = r;
     o.lastHitAt = this.time;
@@ -1317,6 +1350,8 @@ export class RaceSim {
       kind: k.kind,
       weapon: w ? r.weapon : null,
       dmg,
+      bikeDmg: appliedBikeDmg,
+      wrecked: bikeWrecked,
       push,
       slow,
       side: k.side,
@@ -1335,6 +1370,10 @@ export class RaceSim {
       if (o.weapon && !o.isCop) this.dropWeapon(o, k.side);
       if (o.remote) o.koLockAt = this.time + 0.55;
       this.crash(o, bikeWrecked ? 'wall' : 'ko', k.side);
+      if (bikeWrecked) {
+        o.wrecked = true;
+        if (o.remote) o.out = true;
+      }
       this.emit('ko', { r, o, steal, side: k.side });
     }
   }
