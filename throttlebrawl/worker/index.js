@@ -69,6 +69,7 @@ export class RaceRoom extends DurableObject {
     this.autoAt = 0;
     this.sim = null;
     this.lastReport = null;
+    this.lastReportAt = 0;
   }
 
   async fetch(request) {
@@ -262,9 +263,10 @@ export class RaceRoom extends DurableObject {
         this.leave(p);
       }
     }
+    // keep the lobby's listing fresh in every phase (it forgets rooms after LOBBY_TTL_MS)
+    if (now - (this.lastReportAt || 0) >= REPORT_MS) this.report(true);
     if (this.phase === 'lobby') {
       if (this.autoAt && now >= this.autoAt) this.startRace();
-      else if (this.autoAt && this.ticks++ % 20 === 0) this.report();
       return;
     }
     if (this.phase === 'results') {
@@ -297,7 +299,19 @@ export class RaceRoom extends DurableObject {
       this.phase = 'results';
       this.resultsUntil = now + RESULTS_MS;
       this.broadcast({ t: 'res', rows: sim.standings(), track: this.track, level: this.level });
-      this.sendRoom();
+      // a rider who never moved all race (a forgotten tab) would keep the room racing forever
+      for (const p of [...this.players.values()]) {
+        if (sim.byId.has(p.id) && p.lastState <= this.startAt) {
+          this.send(p, { t: 'afk' });
+          try {
+            p.ws.close(1000, 'afk');
+          } catch {
+            /* already closed */
+          }
+          this.leave(p);
+        }
+      }
+      if (this.players.size) this.sendRoom();
     }
   }
 
@@ -352,7 +366,7 @@ export class RaceRoom extends DurableObject {
     this.lastReportAt = now;
     lobby(this.env)
       .report(info)
-      .catch(() => {});
+      .catch((err) => console.error('lobby report failed:', err.message));
   }
 }
 

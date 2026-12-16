@@ -1049,6 +1049,9 @@ function onNet(m) {
     case 'res':
       if (onl.racing) showOnlineResults(m);
       break;
+    case 'afk':
+      leaveOnline('You sat out a whole race, so you were taken out of the room.');
+      break;
     case 'full':
       onl.active = false;
       openOnline('That room is full (8 riders). Try another one.');
