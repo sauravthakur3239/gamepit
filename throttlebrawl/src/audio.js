@@ -7,6 +7,7 @@ let limiter = null;
 let noiseBuf = null;
 let eng = null;
 let suspendTimer = null;
+let idleSuspend = false;
 let activeVoices = 0;
 
 const MAX_VOICES = 24;
@@ -57,6 +58,7 @@ function ensureRunning() {
 
 export function unlockAudio() {
   cancelSuspend();
+  idleSuspend = false;
   if (!ctx) {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
@@ -269,6 +271,7 @@ const BIKE_TONE = {
 export function updateAudio(dt, s) {
   if (!ctx || !eng) return;
   if (muted) return;
+  idleSuspend = false;
   ensureRunning();
   eng.t += dt;
 
@@ -370,12 +373,15 @@ export function silence(suspendAfter = false) {
     eng.cache.set(k, 0);
     g.gain.setTargetAtTime(0, now, 0.04);
   }
-  if (suspendAfter && ctx.state === 'running') {
-    cancelSuspend();
-    suspendTimer = setTimeout(() => {
-      suspendTimer = null;
-      if (ctx && ctx.state === 'running') ctx.suspend().catch(() => {});
-    }, 180);
+  if (suspendAfter) {
+    idleSuspend = true;
+    if (ctx.state === 'running' && activeVoices === 0) {
+      cancelSuspend();
+      suspendTimer = setTimeout(() => {
+        suspendTimer = null;
+        if (ctx && ctx.state === 'running' && idleSuspend && activeVoices === 0) ctx.suspend().catch(() => {});
+      }, 180);
+    }
   }
 }
 
@@ -399,6 +405,9 @@ function attachCleanup(src, nodes) {
       } catch {
         /* ignore */
       }
+    }
+    if (idleSuspend && activeVoices === 0 && ctx && ctx.state === 'running') {
+      silence(true);
     }
   };
 }

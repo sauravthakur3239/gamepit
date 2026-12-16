@@ -1727,6 +1727,7 @@ input#onCode {
 }
 #fade.on {
   opacity: 1;
+  pointer-events: auto;
 }
 
 /* ---------- touch ---------- */
@@ -1920,8 +1921,11 @@ body.touch #tip {
   .panel {
     padding: 12px 16px;
   }
+  .shop-hero {
+    grid-template-columns: 1.05fr 1fr;
+  }
   .shop-stage {
-    height: 135px;
+    height: 145px;
   }
   #place b {
     font-size: 46px;

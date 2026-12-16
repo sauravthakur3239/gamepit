@@ -24,6 +24,8 @@ const PAD_ONCE = {
 const CHARGE_DELAY = 0.16;
 const CHARGE_SPAN = 0.55;
 const PAD_DZ = 0.12;
+const ATK_L_KEYS = new Set(['KeyQ', 'KeyZ', 'KeyJ']);
+const ATK_R_KEYS = new Set(['KeyE', 'KeyC', 'KeyL']);
 
 export class Input {
   constructor(touchRoot) {
@@ -50,6 +52,8 @@ export class Input {
       L: { held: false, t: 0, charging: false },
       R: { held: false, t: 0, charging: false },
     };
+    this._tapPending = { L: false, R: false };
+    this._tapAt = { L: 0, R: 0 };
     this.touch = {
       steer: 0,
       id: null,
@@ -73,11 +77,32 @@ export class Input {
         return;
       }
       if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
-      if (!e.repeat && KEYMAP[e.code]) this.actions.add(KEYMAP[e.code]);
+      if (!e.repeat) {
+        if (KEYMAP[e.code]) this.actions.add(KEYMAP[e.code]);
+        if (ATK_L_KEYS.has(e.code)) {
+          this._tapPending.L = true;
+          this._tapAt.L = performance.now();
+        }
+        if (ATK_R_KEYS.has(e.code)) {
+          this._tapPending.R = true;
+          this._tapAt.R = performance.now();
+        }
+      }
       this.keys.add(e.code);
       this.usingPad = false;
     });
-    addEventListener('keyup', (e) => this.keys.delete(e.code));
+    addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+      const now = performance.now();
+      if (ATK_L_KEYS.has(e.code) && this._tapPending.L) {
+        this._tapPending.L = false;
+        if (!this._atkState.L.charging && now - this._tapAt.L < CHARGE_DELAY * 1000) this.actions.add('attackL');
+      }
+      if (ATK_R_KEYS.has(e.code) && this._tapPending.R) {
+        this._tapPending.R = false;
+        if (!this._atkState.R.charging && now - this._tapAt.R < CHARGE_DELAY * 1000) this.actions.add('attackR');
+      }
+    });
     addEventListener('blur', () => this.resetAll());
     if (touchRoot) this.bindTouch(touchRoot);
   }
@@ -141,10 +166,13 @@ export class Input {
     for (const el of root.querySelectorAll('[data-act]')) {
       const act = el.dataset.act;
       if (act === 'attackL' || act === 'attackR') {
+        const side = act === 'attackL' ? 'L' : 'R';
         let pid = null;
         el.addEventListener('pointerdown', (e) => {
           pid = e.pointerId;
           ts[act] = true;
+          this._tapPending[side] = true;
+          this._tapAt[side] = performance.now();
           el.classList.add('on');
           try {
             el.setPointerCapture(e.pointerId);
@@ -158,6 +186,12 @@ export class Input {
           pid = null;
           ts[act] = false;
           el.classList.remove('on');
+          if (this._tapPending[side]) {
+            this._tapPending[side] = false;
+            if (!this._atkState[side].charging && performance.now() - this._tapAt[side] < CHARGE_DELAY * 1000) {
+              this.actions.add(act);
+            }
+          }
         };
         el.addEventListener('pointerup', up);
         el.addEventListener('pointercancel', up);
@@ -188,6 +222,8 @@ export class Input {
     this.chargeAmtR = 0;
     this._atkState.L = { held: false, t: 0, charging: false };
     this._atkState.R = { held: false, t: 0, charging: false };
+    this._tapPending.L = false;
+    this._tapPending.R = false;
     this.padPrev.clear();
     const ts = this.touch;
     ts.steer = 0;
@@ -227,6 +263,7 @@ export class Input {
     const atkName = side === 'L' ? 'attackL' : 'attackR';
     const relName = side === 'L' ? 'releaseL' : 'releaseR';
     if (held) {
+      this._tapPending[side] = false;
       if (!st.held) {
         st.held = true;
         st.t = 0;

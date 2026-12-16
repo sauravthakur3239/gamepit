@@ -107,14 +107,27 @@ function pixelRatio() {
 let mirrorRect = null;
 function measureMirror() {
   const el = $('mirror');
-  if (!el || el.classList.contains('off') || $('hud').classList.contains('hidden')) {
+  if (
+    !el ||
+    el.classList.contains('off') ||
+    $('hud').classList.contains('hidden') ||
+    $('hud').classList.contains('spectating')
+  ) {
     mirrorRect = null;
     return;
   }
   const r = el.getBoundingClientRect();
+  if (r.width < 12 || r.height < 12) {
+    mirrorRect = null;
+    return;
+  }
   const b = 4;
-  const w = Math.max(64, Math.round(r.width - b * 2));
-  const h = Math.max(24, Math.round(r.height - b * 2));
+  const w = Math.round(r.width - b * 2);
+  const h = Math.round(r.height - b * 2);
+  if (w < 10 || h < 10) {
+    mirrorRect = null;
+    return;
+  }
   mirrorRect = { w, h };
   if (mirrorCanvas && (mirrorCanvas.width !== w || mirrorCanvas.height !== h)) {
     mirrorCanvas.width = w;
@@ -719,9 +732,14 @@ function enterRaceUI() {
 
 let lastCount = 4;
 function runCountdown(dt) {
-  if (countdown <= 0) return;
+  if (countdown <= 0) {
+    if (race) race.countdown = 0;
+    return;
+  }
   countdown -= dt;
-  showCount(countdown - 0.6);
+  const left = countdown - 0.6;
+  if (race) race.countdown = Math.max(0, left);
+  showCount(left);
 }
 function showCount(left) {
   const n = Math.ceil(left);
@@ -787,7 +805,8 @@ function handleEvents(list) {
     if (demo && ['busted', 'wrecked', 'finish', 'cops', 'ko', 'steal'].includes(e.type)) continue;
     switch (e.type) {
       case 'swing':
-        if (e.r === p && onl.racing) onl.net.send({ t: 'atk', side: e.side, kick: e.kind === 'kick' });
+        if (e.r === p && onl.racing)
+          onl.net.send({ t: 'atk', side: e.side, kick: e.kind === 'kick', charge: e.charge || 0 });
         break;
       case 'hit': {
         const s =
@@ -1909,29 +1928,39 @@ function frame(now) {
   if (mode === 'shop' && shopCtx && shopCanvas) {
     shopAngle += dt * 0.7;
     shopTurntable.rotation.y = shopAngle;
-    const sw = Math.min(shopCanvas.width, innerWidth);
-    const sh = Math.min(shopCanvas.height, innerHeight);
-    if (sw > 10 && sh > 10) {
-      shopCam.aspect = sw / sh;
-      shopCam.updateProjectionMatrix();
-      renderer.setScissorTest(true);
-      renderer.setScissor(0, 0, sw, sh);
-      renderer.setViewport(0, 0, sw, sh);
-      renderer.setClearColor('#181920');
-      renderer.render(shopScene, shopCam);
-      renderer.setScissorTest(false);
-      renderer.setClearColor(TRACKS[trackIdx].fog);
-      const pw = Math.round(sw * pr);
-      const ph = Math.round(sh * pr);
-      const sy = renderer.domElement.height - ph;
-      shopCtx.clearRect(0, 0, shopCanvas.width, shopCanvas.height);
-      shopCtx.drawImage(renderer.domElement, 0, sy, pw, ph, 0, 0, shopCanvas.width, shopCanvas.height);
+    const stageRect = shopCanvas.parentElement?.getBoundingClientRect();
+    if (stageRect && stageRect.width >= 10 && stageRect.height >= 10) {
+      const sw = Math.min(Math.round(stageRect.width), innerWidth);
+      const sh = Math.min(Math.round(stageRect.height), innerHeight);
+      const cw = Math.min(640, sw);
+      const ch = Math.min(360, sh);
+      if (shopCanvas.width !== cw || shopCanvas.height !== ch) {
+        shopCanvas.width = cw;
+        shopCanvas.height = ch;
+      }
+      if (sw > 10 && sh > 10) {
+        shopCam.aspect = sw / sh;
+        shopCam.updateProjectionMatrix();
+        renderer.setScissorTest(true);
+        renderer.setScissor(0, 0, sw, sh);
+        renderer.setViewport(0, 0, sw, sh);
+        renderer.setClearColor('#181920');
+        renderer.render(shopScene, shopCam);
+        renderer.setScissorTest(false);
+        renderer.setClearColor(TRACKS[trackIdx].fog);
+        const pw = Math.min(renderer.domElement.width, Math.round(sw * pr));
+        const ph = Math.min(renderer.domElement.height, Math.round(sh * pr));
+        const sy = Math.max(0, renderer.domElement.height - ph);
+        shopCtx.clearRect(0, 0, shopCanvas.width, shopCanvas.height);
+        shopCtx.drawImage(renderer.domElement, 0, sy, pw, ph, 0, 0, shopCanvas.width, shopCanvas.height);
+      }
     }
   } else if (
     mirrorRect &&
     mirrorCtx &&
     mode === 'race' &&
     !$('hud').classList.contains('hidden') &&
+    !$('hud').classList.contains('spectating') &&
     race.camTarget.riding &&
     !input.lookBack
   ) {
@@ -1948,9 +1977,9 @@ function frame(now) {
       renderer.setScissorTest(false);
       if (lm) lm.root.visible = prevVis;
 
-      const pw = Math.round(mw * pr);
-      const ph = Math.round(mh * pr);
-      const sy = renderer.domElement.height - ph;
+      const pw = Math.min(renderer.domElement.width, Math.round(mw * pr));
+      const ph = Math.min(renderer.domElement.height, Math.round(mh * pr));
+      const sy = Math.max(0, renderer.domElement.height - ph);
       mirrorCtx.save();
       mirrorCtx.setTransform(-1, 0, 0, 1, mirrorCanvas.width, 0);
       mirrorCtx.drawImage(renderer.domElement, 0, sy, pw, ph, 0, 0, mirrorCanvas.width, mirrorCanvas.height);
@@ -2219,6 +2248,7 @@ function onlineStep(dt) {
   const now = onl.net.serverNow();
   race.started = now >= onl.startAt;
   race.time = Math.max(0, (now - onl.startAt) / 1000);
+  race.countdown = race.started ? 0 : Math.max(0, (onl.startAt - now) / 1000);
   if (now < onl.startAt + 1000) showCount((onl.startAt - now) / 1000);
   if (onl.snap) {
     applySnap(onl.snap, now);
@@ -2233,10 +2263,11 @@ function onlineStep(dt) {
       $('touch').classList.add('hidden');
       $('hud').classList.add('spectating');
       $('specBar').classList.remove('hidden');
+      measureMirror();
       showTip('Your race is over. Watching the leaders until the results.', 5);
     }
     onl.watchT -= dt;
-    if (onl.watchT <= 0 || race.camTarget.out || race.camTarget.finished) {
+    if (onl.watchT <= 0 || race.camTarget.done) {
       onl.watchT = 10;
       const c = race.field
         .filter((r) => r !== mine && !r.out && !r.finished && r.riding)
@@ -2292,10 +2323,20 @@ function applyNetEvents(list) {
     switch (e.k) {
       case 'hit':
         if (!r || !o) break;
-        if (o === p && p.riding) {
-          p.push += e.push;
-          p.v *= e.slow;
-          p.health = e.h;
+        if (o === p) {
+          if (p.riding) {
+            p.push += e.push;
+            p.v *= e.slow;
+            p.health = e.h;
+          }
+          if (typeof e.bikeDmg === 'number' && e.bikeDmg > 0) {
+            p.dmg = Math.min(p.armor, Math.max(p.dmg, p.dmg + e.bikeDmg));
+          }
+          if (e.wrecked && !p.wrecked) {
+            p.dmg = Math.max(p.dmg, p.armor);
+            p.wrecked = true;
+            if (p.riding) race.crash(p, 'ko', e.side || 0);
+          }
         }
         o.hitT = 0.3;
         out.push({ type: 'hit', r, o, kind: e.kind, weapon: e.w, side: e.side });
@@ -2309,11 +2350,21 @@ function applyNetEvents(list) {
         if (o === p && p) p.atk = null;
         if (r && o) out.push({ type: 'steal', r, o, weapon: e.w });
         break;
+      case 'pickup':
+        if (r) out.push({ type: 'pickup', r, weapon: e.w });
+        break;
+      case 'copKo':
+        if (r && o) out.push({ type: 'copKo', r, o, bounty: e.bounty });
+        break;
       case 'clash':
         if (r && o) out.push({ type: 'clash', r, o });
         break;
       case 'block':
-        if (r && o) out.push({ type: 'block', r, o });
+        if (o === p && p.riding) {
+          if (e.push) p.push += e.push;
+          if (typeof e.h === 'number') p.health = e.h;
+        }
+        if (r && o) out.push({ type: 'block', r, o, side: e.side });
         break;
       case 'busted':
         if (o === p && p && p.state !== 'busted') {
@@ -2387,7 +2438,7 @@ function openPause() {
   $('restartBtn').classList.toggle('hidden', onl.racing);
   $('quitBtn').textContent = onl.active ? 'Leave online race' : 'Quit race';
   $('pauseTitle').textContent = onl.racing ? 'Menu (race still on!)' : 'Paused';
-  if (!onl.racing) silence(true);
+  silence(true);
   $('pSound').textContent = isMuted() ? 'Sound: off' : 'Sound: on';
 }
 function resume() {
