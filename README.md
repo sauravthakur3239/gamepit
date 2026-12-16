@@ -70,7 +70,7 @@ To set this up on your own fork, the repository needs:
 | `CLOUDFLARE_API_TOKEN`  | Actions secret   | A Cloudflare API token made from the **Edit Cloudflare Workers** template |
 | `CLOUDFLARE_ACCOUNT_ID` | Actions variable | Your account ID (`npx wrangler whoami` shows it)                          |
 
-The Worker URLs use your account's `workers.dev` subdomain. The arcade's [`games.json`](arcade/public/games.json) links to the games by URL and its `wrangler.jsonc` binds to the `jetstrike` Worker for live player counts, so deploy JetStrike first (or remove that binding).
+The Worker URLs use your account's `workers.dev` subdomain. The arcade's [`games.json`](arcade/public/games.json) links to the games by URL and its `wrangler.jsonc` binds to the `jetstrike` and `throttlebrawl` Workers for live player counts, so deploy those first (or remove those bindings).
 
 ## Adding a game
 

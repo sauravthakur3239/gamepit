@@ -6,6 +6,9 @@
   "assets": { "directory": "./public" },
   // One binding per game that reports live rooms (see "live" in public/games.json).
   // "service" is the game's Worker name.
-  "services": [{ "binding": "JETSTRIKE", "service": "jetstrike" }],
+  "services": [
+    { "binding": "JETSTRIKE", "service": "jetstrike" },
+    { "binding": "THROTTLEBRAWL", "service": "throttlebrawl" },
+  ],
   "observability": { "enabled": true },
 }
