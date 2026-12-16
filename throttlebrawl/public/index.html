@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0d0d0f" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="description"
+      content="Throttle Brawl: motorcycle combat racing in your browser. Race a pack of rival riders, punch and kick them off their bikes, grab their weapons and outrun the police. Free on PC or phone."
+    />
+    <title>Throttle Brawl</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='16' cy='44' r='11' fill='none' stroke='%23ff5a1f' stroke-width='5'/%3E%3Ccircle cx='48' cy='44' r='11' fill='none' stroke='%23ff5a1f' stroke-width='5'/%3E%3Cpath d='M16 44 28 26h14l6 18M24 20h10' stroke='%23f3efe6' stroke-width='5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
+    <link rel="preload" href="fonts/barlow-condensed-800-italic.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <div id="speedfx" aria-hidden="true"></div>
+    <div id="hitFlash" aria-hidden="true"></div>
+
+    <!-- HUD -->
+    <div id="hud" class="hidden">
+      <div class="hud-tl">
+        <div id="place"><b id="placeNo">8</b><sup id="placeSuf">th</sup><small id="placeOf">of 15</small></div>
+        <div id="raceTime">0:00.0</div>
+      </div>
+      <div class="hud-tc">
+        <div id="mirror"><span>Rear</span></div>
+        <div id="prog">
+          <div id="progDots"></div>
+          <span class="flag" aria-hidden="true"></span>
+        </div>
+      </div>
+      <div class="hud-tr">
+        <div id="speed"><b id="spd">0</b><small>km/h</small></div>
+        <div id="gearRow">
+          <span id="gear">1</span>
+          <div class="bar rpm"><i id="rpmBar"></i></div>
+        </div>
+        <div id="nitroPips"></div>
+        <button id="pauseBtn" class="icon" aria-label="Pause">II</button>
+      </div>
+      <div class="hud-bl">
+        <div class="meter">
+          <span>Rider</span>
+          <div class="bar hp"><i id="hpBar"></i></div>
+        </div>
+        <div class="meter">
+          <span>Bike</span>
+          <div class="bar dmg"><i id="dmgBar"></i></div>
+        </div>
+        <div id="weapon" class="hidden"></div>
+      </div>
+      <div id="foe" class="hidden">
+        <span id="foeName"></span>
+        <div class="bar hp"><i id="foeBar"></i></div>
+      </div>
+      <div id="cops" class="hidden">Police</div>
+      <div id="big"></div>
+      <div id="feed"></div>
+      <div id="tip"></div>
+    </div>
+
+    <!-- touch controls -->
+    <div id="touch" class="hidden">
+      <div id="tSteer">
+        <div id="tKnob"></div>
+        <span>Steer</span>
+      </div>
+      <div id="tRight">
+        <button data-act="attackL" class="tb hit">◀ Hit</button>
+        <button data-act="kick" class="tb kick">Kick</button>
+        <button data-act="attackR" class="tb hit">Hit ▶</button>
+        <button data-act="nitro" id="tNitro" class="tb nitro">N₂O</button>
+        <button data-hold="brake" class="tb brake">Brake</button>
+        <button data-hold="gas" id="tGas" class="tb gas">Gas</button>
+      </div>
+    </div>
+
+    <!-- screens -->
+    <div id="title" class="screen">
+      <div class="title-wrap">
+        <h1 class="logo"><span>Throttle</span><span>Brawl</span></h1>
+        <p class="tag">Win the race. Lose the teeth. Keep the cash.</p>
+        <div class="menu">
+          <button id="continueBtn" class="btn primary hidden">Continue career <small id="saveInfo"></small></button>
+          <button id="newBtn" class="btn">New career</button>
+          <button id="onlineBtn" class="btn">Online race <small>with friends or anyone</small></button>
+          <div class="row">
+            <button id="helpBtn" class="btn small">Controls</button
+            ><button id="settingsBtn" class="btn small">Settings</button
+            ><button id="soundBtn" class="btn small">Sound: on</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="hub" class="screen hidden">
+      <div class="panel wide">
+        <div class="hub-head">
+          <div>
+            <div class="kicker">Level <b id="hubLevel">1</b> of 5</div>
+            <h2>Pick a race</h2>
+          </div>
+          <div class="hub-stats">
+            <div><small>Cash</small><b id="hubMoney">$0</b></div>
+            <div><small>Bike</small><b id="hubBike"></b></div>
+          </div>
+        </div>
+        <p class="muted">
+          Finish in the <b>top 3</b> on all five roads to move up a level. Roads get longer, riders get faster.
+        </p>
+        <div id="trackList"></div>
+        <div id="street">
+          <div class="kicker">Word on the street</div>
+          <p id="streetText"></p>
+        </div>
+        <div class="row">
+          <button id="shopBtn" class="btn">Bike shop</button><button id="hubBack" class="btn small">Title</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="pre" class="screen hidden">
+      <div class="panel">
+        <div class="kicker" id="preKicker"></div>
+        <h2 id="preName"></h2>
+        <p id="preBlurb"></p>
+        <div id="preFacts"></div>
+        <table id="prePrizes"></table>
+        <div class="row">
+          <button id="raceBtn" class="btn primary">Race</button><button id="preBack" class="btn small">Back</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="shop" class="screen hidden">
+      <div class="panel wide">
+        <div class="hub-head">
+          <div>
+            <div class="kicker">Big Earl's Bikes &amp; Bail</div>
+            <h2>Bike shop</h2>
+          </div>
+          <div class="hub-stats">
+            <div><small>Cash</small><b id="shopMoney">$0</b></div>
+            <div><small>Trade-in</small><b id="shopTrade">$0</b></div>
+          </div>
+        </div>
+        <div id="bikeList"></div>
+        <div class="row"><button id="shopBack" class="btn small">Back</button></div>
+      </div>
+    </div>
+
+    <div id="results" class="screen hidden">
+      <div class="panel">
+        <div class="kicker" id="resKicker"></div>
+        <h2 id="resTitle"></h2>
+        <p id="resSub"></p>
+        <div class="res-cols">
+          <table id="resTable"></table>
+          <div id="resMoney"></div>
+        </div>
+        <div class="row"><button id="resOk" class="btn primary">Continue</button></div>
+      </div>
+    </div>
+
+    <div id="pause" class="screen hidden">
+      <div class="panel narrow">
+        <h2 id="pauseTitle">Paused</h2>
+        <div class="menu">
+          <button id="resumeBtn" class="btn primary">Resume</button>
+          <button id="restartBtn" class="btn">Restart race</button>
+          <button id="quitBtn" class="btn">Quit race</button>
+          <div class="row">
+            <button id="pHelp" class="btn small">Controls</button
+            ><button id="pSettings" class="btn small">Settings</button
+            ><button id="pSound" class="btn small">Sound: on</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="settings" class="screen hidden">
+      <div class="panel narrow">
+        <h2>Settings</h2>
+        <label class="set"
+          >Graphics
+          <select id="setQuality">
+            <option value="auto">Auto</option>
+            <option value="0">Low (fastest)</option>
+            <option value="1">Medium</option>
+            <option value="2">High</option>
+          </select></label
+        >
+        <label class="set"
+          >Rear-view mirror
+          <select id="setMirror">
+            <option value="auto">Auto</option>
+            <option value="1">On</option>
+            <option value="0">Off</option>
+          </select></label
+        >
+        <label class="set"
+          >Throttle on touch screens
+          <select id="setGas">
+            <option value="1">Always on (hold Brake to slow)</option>
+            <option value="0">Gas button</option>
+          </select></label
+        >
+        <label class="set">Volume <input id="setVolume" type="range" min="0" max="1" step="0.05" /></label>
+        <p class="muted">Graphics changes apply from the next race.</p>
+        <button class="btn small back">Back</button>
+      </div>
+    </div>
+
+    <div id="help" class="screen hidden">
+      <div class="panel">
+        <h2>How to ride</h2>
+        <p>
+          Race the pack to the finish line. Finish in the top 3 to qualify and get paid. Ride alongside a rival and hit
+          them: punch, kick or use a weapon. Knock a rider down with a punch and you take their weapon. Punch someone
+          while they wind up a swing and you grab it out of their hand.
+        </p>
+        <p>
+          Hit traffic, a wall or a tree and you are thrown off. Get back to your bike fast: if the police reach you
+          while you are on the ground, you are busted and pay a fine. If your bike's damage meter fills up, the bike is
+          wrecked and you pay for repairs. Run out of money and your career is over.
+        </p>
+        <table class="keys">
+          <tr>
+            <th></th>
+            <th>Keyboard</th>
+            <th>Controller</th>
+          </tr>
+          <tr>
+            <td>Gas / brake</td>
+            <td>W / S or ↑ / ↓</td>
+            <td>RT / LT</td>
+          </tr>
+          <tr>
+            <td>Steer</td>
+            <td>A / D or ← / →</td>
+            <td>Left stick</td>
+          </tr>
+          <tr>
+            <td>Hit left / right</td>
+            <td>Q / E (or Z / C, J / L)</td>
+            <td>X / B or LB / RB</td>
+          </tr>
+          <tr>
+            <td>Kick</td>
+            <td>X or K</td>
+            <td>A</td>
+          </tr>
+          <tr>
+            <td>Nitro (nitro bikes)</td>
+            <td>Space or Shift</td>
+            <td>Y</td>
+          </tr>
+          <tr>
+            <td>Camera / mirror</td>
+            <td>V / M</td>
+            <td>Back</td>
+          </tr>
+          <tr>
+            <td>Pause</td>
+            <td>Esc or P</td>
+            <td>Start</td>
+          </tr>
+        </table>
+        <p class="muted">On a phone: drag the steering pad on the left, buttons on the right.</p>
+        <button class="btn small back">Back</button>
+      </div>
+    </div>
+
+    <div id="online" class="screen hidden">
+      <div class="panel narrow">
+        <div class="kicker">Online</div>
+        <h2>Race real people</h2>
+        <p class="muted">
+          Up to 8 riders per race. AI rivals fill the rest of the grid, and the police are out as usual.
+        </p>
+        <label class="set">Your name <input id="onName" maxlength="16" placeholder="Rider" autocomplete="off" /></label>
+        <label class="set"
+          >Bike
+          <select id="onBike"></select
+        ></label>
+        <div class="menu">
+          <button id="onQuick" class="btn primary">Quick race <small>join anyone</small></button>
+          <button id="onCreate" class="btn">Private room <small>invite friends</small></button>
+          <div class="join">
+            <input id="onCode" maxlength="4" placeholder="CODE" autocomplete="off" /><button
+              id="onJoin"
+              class="btn small"
+            >
+              Join room
+            </button>
+          </div>
+        </div>
+        <p id="onMsg" class="warn"></p>
+        <button id="onBack" class="btn small">Back</button>
+      </div>
+    </div>
+
+    <div id="room" class="screen hidden">
+      <div class="panel">
+        <div class="hub-head">
+          <div>
+            <div class="kicker" id="roomKind">Room</div>
+            <h2>Room <span id="roomCode" class="code"></span></h2>
+          </div>
+          <button id="roomShare" class="btn small">Copy invite link</button>
+        </div>
+        <p id="roomInfo" class="muted"></p>
+        <ul id="roomPlayers"></ul>
+        <p id="roomSlots" class="muted"></p>
+        <div id="roomHost" class="hidden">
+          <label class="set"
+            >Track
+            <select id="roomTrack"></select
+          ></label>
+          <label class="set"
+            >Difficulty
+            <select id="roomLevel"></select
+          ></label>
+          <button id="roomStart" class="btn primary">Start race</button>
+        </div>
+        <p id="roomWait" class="wait"></p>
+        <button id="roomLeave" class="btn small">Leave room</button>
+      </div>
+    </div>
+
+    <div id="gameover" class="screen hidden">
+      <div class="panel narrow center">
+        <div class="kicker">Career over</div>
+        <h2 id="goTitle">Broke</h2>
+        <p id="goText"></p>
+        <button id="goBtn" class="btn primary">New career</button>
+      </div>
+    </div>
+
+    <div id="rotate">
+      <div>↻</div>
+      <p>Turn your phone sideways to ride</p>
+    </div>
+    <div id="fade"></div>
+    <noscript><p style="color: #fff; padding: 2em">Throttle Brawl needs JavaScript.</p></noscript>
+    <script type="module" src="game.js"></script>
+  </body>
+</html>

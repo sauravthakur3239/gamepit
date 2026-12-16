@@ -35,6 +35,10 @@ export default [
     languageOptions: { globals: { WebSocketPair: 'readonly' } },
   },
   {
+    files: ['throttlebrawl/worker/**/*.js'],
+    languageOptions: { globals: { WebSocketPair: 'readonly' } },
+  },
+  {
     files: ['jetstrike/shared/**/*.js'],
     languageOptions: { globals: { ...globals.browser, ...globals.node } },
   },

@@ -40,13 +40,16 @@ jobs:
             ricochet:
               - *shared
               - 'ricochet/**'
+            throttlebrawl:
+              - *shared
+              - 'throttlebrawl/**'
       - id: pick
         env:
           CHANGED: ${{ steps.filter.outputs.changes }}
           MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           if [ "$MANUAL" = "true" ]; then
-            echo 'projects=["arcade","haulway","jetstrike","ricochet"]' >> "$GITHUB_OUTPUT"
+            echo 'projects=["arcade","haulway","jetstrike","ricochet","throttlebrawl"]' >> "$GITHUB_OUTPUT"
           else
             echo "projects=$(echo "$CHANGED" | jq -c 'map(select(. != "shared"))')" >> "$GITHUB_OUTPUT"
           fi

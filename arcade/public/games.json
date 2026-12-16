@@ -25,6 +25,24 @@
       "fullBleed": true
     },
     {
+      "id": "throttlebrawl",
+      "title": "Throttle Brawl",
+      "logo": ["THROTTLE", "BRAWL"],
+      "pitch": "Combat motorbike racing. Punch, kick and club your way to the front.",
+      "description": "Race a pack of 15 down coast roads, canyons and city streets while you trade punches, steal weapons and dodge traffic and the police. Build a career, buy faster bikes, or race friends and strangers online.",
+      "url": "https://throttlebrawl.gamepit.workers.dev",
+      "images": ["/img/throttlebrawl-1.webp", "/img/throttlebrawl-2.webp", "/img/throttlebrawl-3.webp"],
+      "tags": ["Multiplayer", "Racing", "Mobile", "Controller"],
+      "players": "1–8 players + AI riders",
+      "accent": "#ff5a1f",
+      "added": "2026-12-16",
+      "live": {
+        "service": "THROTTLEBRAWL",
+        "path": "/api/rooms"
+      },
+      "joinParam": "room"
+    },
+    {
       "id": "ricochet",
       "title": "Ricochet",
       "logo": ["RICO", "CHET"],

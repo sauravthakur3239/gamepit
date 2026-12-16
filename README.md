@@ -2,12 +2,13 @@
 
 Free browser games, plus the arcade portal that lists them. Everything runs on [Cloudflare Workers](https://developers.cloudflare.com/workers/) (free plan) and plays on desktop and phones.
 
-| Project                    | What it is                                                                                  | Live                                  |
-| -------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------- |
-| [`arcade/`](arcade/)       | The portal: one page listing every game, with live player counts. Installable as a web app. | https://arcade.gamepit.workers.dev    |
-| [`haulway/`](haulway/)     | Truck driving sim: haul freight between towns, back into loading bays, upgrade your truck.  | https://haulway.gamepit.workers.dev   |
-| [`jetstrike/`](jetstrike/) | Online jetpack arena shooter: free-for-all or team deathmatch with friends and bots.        | https://jetstrike.gamepit.workers.dev |
-| [`ricochet/`](ricochet/)   | Trick-shot sniper: bank bullets off metal and ride the slow-motion bullet cam.              | https://ricochet.gamepit.workers.dev  |
+| Project                            | What it is                                                                                           | Live                                      |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| [`arcade/`](arcade/)               | The portal: one page listing every game, with live player counts. Installable as a web app.          | https://arcade.gamepit.workers.dev        |
+| [`haulway/`](haulway/)             | Truck driving sim: haul freight between towns, back into loading bays, upgrade your truck.           | https://haulway.gamepit.workers.dev       |
+| [`jetstrike/`](jetstrike/)         | Online jetpack arena shooter: free-for-all or team deathmatch with friends and bots.                 | https://jetstrike.gamepit.workers.dev     |
+| [`ricochet/`](ricochet/)           | Trick-shot sniper: bank bullets off metal and ride the slow-motion bullet cam.                       | https://ricochet.gamepit.workers.dev      |
+| [`throttlebrawl/`](throttlebrawl/) | Combat motorbike racing: fight a pack of 15 for the lead, solo career or online with up to 8 riders. | https://throttlebrawl.gamepit.workers.dev |
 
 Each project is its own Worker and has its own README with controls, file layout and how to extend it.
 
@@ -24,6 +25,7 @@ npm run dev:arcade     # http://localhost:8790
 npm run dev:ricochet   # http://localhost:8791
 npm run dev:haulway    # http://localhost:8792
 npm run dev:jetstrike  # http://localhost:8793 (or `npm start -w jetstrike` for the plain Node server on :3000)
+npm run dev:throttlebrawl  # http://localhost:8794
 ```
 
 The games are written as plain ES modules in `src/` and bundled with [esbuild](https://esbuild.github.io/) into `public/game.js`; Wrangler rebuilds it automatically on every change while `dev` is running. [Three.js](https://threejs.org/) does the 3D. No framework, no other runtime dependencies. JetStrike is different: a multiplayer 2D game whose browser code is served as-is (no bundle) and whose rooms run as Durable Objects.
@@ -49,6 +51,7 @@ arcade/      portal Worker: public/ (the site), worker/ (the /api/live endpoint)
 haulway/     game: src/ (code), public/ (HTML, CSS, built bundle), scripts/build.mjs
 ricochet/    game: same layout as haulway
 jetstrike/   multiplayer game: server/ (game rules, bots), shared/ (used by server and browser), public/ (client), worker/ (Durable Objects)
+throttlebrawl/  game with online races: src/sim/ (race rules, used by browser and server), src/ (3D client), worker/ (Durable Objects)
 .github/     CI, deploy workflow, Dependabot
 ```
 

@@ -8,7 +8,8 @@
     "arcade",
     "haulway",
     "jetstrike",
-    "ricochet"
+    "ricochet",
+    "throttlebrawl"
   ],
   "engines": {
     "node": ">=22"
@@ -24,7 +25,8 @@
     "dev:arcade": "npm run dev -w arcade",
     "dev:haulway": "npm run dev -w haulway",
     "dev:jetstrike": "npm run dev -w jetstrike",
-    "dev:ricochet": "npm run dev -w ricochet"
+    "dev:ricochet": "npm run dev -w ricochet",
+    "dev:throttlebrawl": "npm run dev -w throttlebrawl"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

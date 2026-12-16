@@ -6,12 +6,13 @@ This file is for any AI assistant working in this repository (Claude, Codex, Cur
 
 Gamepit is an npm-workspaces monorepo of browser games plus the arcade portal that lists them, all hosted on Cloudflare Workers (free plan):
 
-| Folder       | What it is                                                    | Local dev                                                                   |
-| ------------ | ------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `arcade/`    | The portal site and its `/api/live` endpoint                  | `npm run dev:arcade` (port 8790)                                            |
-| `ricochet/`  | Single-player 3D game                                         | `npm run dev:ricochet` (port 8791)                                          |
-| `haulway/`   | Single-player 3D game                                         | `npm run dev:haulway` (port 8792)                                           |
-| `jetstrike/` | Multiplayer 2D game: Node server + Cloudflare Durable Objects | `npm start -w jetstrike` (port 3000) or `npm run dev:jetstrike` (port 8793) |
+| Folder           | What it is                                                      | Local dev                                                                   |
+| ---------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `arcade/`        | The portal site and its `/api/live` endpoint                    | `npm run dev:arcade` (port 8790)                                            |
+| `ricochet/`      | Single-player 3D game                                           | `npm run dev:ricochet` (port 8791)                                          |
+| `haulway/`       | Single-player 3D game                                           | `npm run dev:haulway` (port 8792)                                           |
+| `jetstrike/`     | Multiplayer 2D game: Node server + Cloudflare Durable Objects   | `npm start -w jetstrike` (port 3000) or `npm run dev:jetstrike` (port 8793) |
+| `throttlebrawl/` | 3D combat racing, solo career + online races on Durable Objects | `npm run dev:throttlebrawl` (port 8794)                                     |
 
 Each project has its own README with its file layout. Run `npm install` at the repository root only (one shared `package-lock.json` and `node_modules`).
 
