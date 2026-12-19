@@ -2164,7 +2164,7 @@ function frame(nowMs) {
     G.lastPingAt = nowMs;
     send({ t: 'ping', c: nowMs, r: G.ping || 0 });
   }
-  if (G.state === 'playing' && G.timeLeft > 0 && G.timeLeft <= 5.05) {
+  if (G.state === 'playing' && G.timeLeft > 0 && G.timeLeft <= 5) {
     const sec = Math.ceil(G.timeLeft);
     if (sec !== G.lastBeepSec) {
       G.lastBeepSec = sec;
