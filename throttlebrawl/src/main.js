@@ -19,7 +19,7 @@ import { Layout } from './sim/layout.js';
 import { RaceSim, makeRoster } from './sim/race.js';
 import { World } from './world.js';
 import { RaceView } from './view.js';
-import { BikeModel } from './models.js';
+import { BikeModel, createEnvMap } from './models.js';
 import { Input } from './input.js';
 import { Online } from './online.js';
 import {
@@ -75,18 +75,30 @@ const settings = Object.assign({ quality: 'auto', mirror: 'auto', gas: '1', camM
 const saveSettings = () => writeStr(SETTINGS_KEY, JSON.stringify(settings));
 let quality = 2;
 function resolveQuality() {
-  const q = settings.quality === 'auto' ? (mobile ? 0 : 2) : Number(settings.quality);
+  // Start Auto at Medium (1) on mobile instead of Low (0) so phones stay crisp by default
+  const q = settings.quality === 'auto' ? (mobile ? 1 : 2) : Number(settings.quality);
   quality = Number.isFinite(q) ? clamp(q | 0, 0, 2) : 2;
 }
 resolveQuality();
 const mirrorOn = () => (settings.mirror === 'auto' ? !mobile && quality >= 1 : settings.mirror === '1');
 const FOG_FAR = [420, 560, 720];
 
+// ---------- host safe-area insets (arcade player iframe) ----------
+addEventListener('message', (e) => {
+  const d = e.data;
+  if (parent === window || e.source !== parent || d?.type !== 'arcade:safe-area') return;
+  for (const k of ['t', 'r', 'b', 'l']) {
+    document.documentElement.style.setProperty(`--host-sa-${k}`, Math.max(0, Math.min(120, +d[k] || 0)) + 'px');
+  }
+  resize();
+});
+
 // ---------- renderer ----------
 const canvas = $('game');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: !mobile, powerPreference: 'high-performance' });
 renderer.setClearColor('#000');
 const scene = new THREE.Scene();
+let sceneEnvRT = null;
 const camera = new THREE.PerspectiveCamera(64, 16 / 9, 0.3, 1250);
 const rearCam = new THREE.PerspectiveCamera(55, 300 / 84, 0.5, 1100);
 const hemi = new THREE.HemisphereLight('#ffffff', '#556644', 1.15);
@@ -99,9 +111,27 @@ const shopCanvas = $('shopCanvas');
 const shopCtx = shopCanvas ? shopCanvas.getContext('2d') : null;
 
 let dprScale = 1;
+function basePixelRatio() {
+  const dpr = window.devicePixelRatio || 1;
+  if (quality >= 2) return Math.min(dpr, 2.5);
+  if (quality === 1) return Math.min(dpr, 2);
+  return 1.0;
+}
 function pixelRatio() {
-  const base = quality >= 2 ? Math.min(devicePixelRatio, 2) : quality === 1 ? Math.min(devicePixelRatio, 1.3) : 0.85;
-  return Math.max(0.5, base * dprScale);
+  const dpr = window.devicePixelRatio || 1;
+  const base = basePixelRatio();
+  if (settings.quality === 'auto') {
+    const floor = Math.min(dpr, 1.25);
+    return Math.max(floor, base * dprScale);
+  }
+  return Math.max(1.0, base);
+}
+
+function viewportSize() {
+  const vv = window.visualViewport;
+  const w = Math.max(1, Math.round(canvas.clientWidth || (vv ? vv.width : innerWidth) || innerWidth));
+  const h = Math.max(1, Math.round(canvas.clientHeight || (vv ? vv.height : innerHeight) || innerHeight));
+  return { w, h };
 }
 
 let mirrorRect = null;
@@ -121,30 +151,41 @@ function measureMirror() {
     mirrorRect = null;
     return;
   }
-  const b = 4;
+  const b = Math.round(parseFloat(getComputedStyle(el).borderLeftWidth) || 4);
   const w = Math.round(r.width - b * 2);
   const h = Math.round(r.height - b * 2);
   if (w < 10 || h < 10) {
     mirrorRect = null;
     return;
   }
+  const pr = pixelRatio();
+  const pw = Math.max(10, Math.round(w * pr));
+  const ph = Math.max(10, Math.round(h * pr));
   mirrorRect = { w, h };
-  if (mirrorCanvas && (mirrorCanvas.width !== w || mirrorCanvas.height !== h)) {
-    mirrorCanvas.width = w;
-    mirrorCanvas.height = h;
+  if (mirrorCanvas && (mirrorCanvas.width !== pw || mirrorCanvas.height !== ph)) {
+    mirrorCanvas.width = pw;
+    mirrorCanvas.height = ph;
   }
   rearCam.aspect = w / h;
   rearCam.updateProjectionMatrix();
 }
 
+let orientTimer = null;
 function resize() {
+  const { w, h } = viewportSize();
   renderer.setPixelRatio(pixelRatio());
-  renderer.setSize(innerWidth, innerHeight, false);
-  camera.aspect = innerWidth / Math.max(1, innerHeight);
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
   camera.updateProjectionMatrix();
   measureMirror();
 }
 addEventListener('resize', resize);
+addEventListener('orientationchange', () => {
+  resize();
+  clearTimeout(orientTimer);
+  orientTimer = setTimeout(resize, 160);
+});
+window.visualViewport?.addEventListener('resize', resize);
 resize();
 
 const input = new Input($('touch'));
@@ -316,6 +357,18 @@ export function setupRace(ti, level, roster, opts) {
     sunLight.intensity = 1.7;
     sunLight.color.set(def.sun).lerp(_tmpCol.set('#ffffff'), 0.45);
   }
+
+  // rebuild lightweight procedural PBR reflection map matching the biome sky/sun
+  if (sceneEnvRT) sceneEnvRT.dispose();
+  sceneEnvRT = createEnvMap(renderer, {
+    skyTop: def.skyTop,
+    skyBot: def.skyBot || def.fog,
+    ground: def.grass[0],
+    sun: def.sun,
+    sunDir: world.sunDir,
+    dusk: def.id === 'city',
+  });
+  scene.environment = sceneEnvRT.texture;
 
   const r = race.camTarget;
   cam.z = r.z;
@@ -517,13 +570,17 @@ function openPre(i) {
 
 // ---------- Bike Shop 3D turntable & UI ----------
 const shopScene = new THREE.Scene();
+const shopEnvRT = createEnvMap(renderer, { studio: true });
+shopScene.environment = shopEnvRT.texture;
 const shopCam = new THREE.PerspectiveCamera(36, 420 / 190, 0.2, 25);
-shopCam.position.set(2.3, 1.35, 2.35);
+shopCam.position.set(2.05, 1.16, 2.15);
 shopCam.lookAt(0, 0.62, 0);
-const shopHemi = new THREE.HemisphereLight('#ffffff', '#303440', 1.3);
-const shopKey = new THREE.DirectionalLight('#fff5e0', 1.8);
+const shopHemi = new THREE.HemisphereLight('#ffffff', '#303440', 1.25);
+const shopKey = new THREE.DirectionalLight('#fff5e0', 1.9);
 shopKey.position.set(3, 5, 3);
-shopScene.add(shopHemi, shopKey);
+const shopRim = new THREE.DirectionalLight('#8ab8ff', 0.9);
+shopRim.position.set(-3, 3, -3);
+shopScene.add(shopHemi, shopKey, shopRim);
 const shopStand = new THREE.Mesh(
   new THREE.CylinderGeometry(1.35, 1.45, 0.08, 28),
   new THREE.MeshLambertMaterial({ color: '#2b2d36' }),
@@ -735,6 +792,8 @@ function enterRaceUI() {
   perf.t = 0;
   perf.n = 0;
   perf.fast = 0;
+  perf.slow = 0;
+  perf.warm = 0;
   last = performance.now();
 }
 
@@ -1729,7 +1788,7 @@ function autopilot() {
 
 // ---------- main loop (zero per-frame scratch allocations) ----------
 let last = performance.now();
-const perf = { t: 0, n: 0, fast: 0 };
+const perf = { t: 0, n: 0, fast: 0, slow: 0, warm: 0 };
 const _ctl = {
   steer: 0,
   throttle: 0,
@@ -1960,16 +2019,17 @@ function frame(now) {
   }
 
   // Render Shop 3D preview or Rearview Mirror onto offscreen canvas copy before main scene pass
+  const { w: viewW, h: viewH } = viewportSize();
   const pr = renderer.getPixelRatio();
   if (mode === 'shop' && shopCtx && shopCanvas) {
     shopAngle += dt * 0.7;
     shopTurntable.rotation.y = shopAngle;
     const stageRect = shopCanvas.parentElement?.getBoundingClientRect();
     if (stageRect && stageRect.width >= 10 && stageRect.height >= 10) {
-      const sw = Math.min(Math.round(stageRect.width), innerWidth);
-      const sh = Math.min(Math.round(stageRect.height), innerHeight);
-      const cw = Math.min(640, sw);
-      const ch = Math.min(360, sh);
+      const sw = Math.min(Math.round(stageRect.width), viewW);
+      const sh = Math.min(Math.round(stageRect.height), viewH);
+      const cw = Math.min(1280, Math.round(sw * pr));
+      const ch = Math.min(720, Math.round(sh * pr));
       if (shopCanvas.width !== cw || shopCanvas.height !== ch) {
         shopCanvas.width = cw;
         shopCanvas.height = ch;
@@ -2000,8 +2060,8 @@ function frame(now) {
     race.camTarget.riding &&
     !input.lookBack
   ) {
-    const mw = Math.min(mirrorRect.w, innerWidth);
-    const mh = Math.min(mirrorRect.h, innerHeight);
+    const mw = Math.min(mirrorRect.w, viewW);
+    const mh = Math.min(mirrorRect.h, viewH);
     if (mw > 10 && mh > 10) {
       const lm = view.models.get(race.camTarget.id);
       const prevVis = lm ? lm.root.visible : false;
@@ -2024,7 +2084,7 @@ function frame(now) {
   }
 
   renderer.setScissorTest(false);
-  renderer.setViewport(0, 0, innerWidth, innerHeight);
+  renderer.setViewport(0, 0, viewW, viewH);
   renderer.render(scene, camera);
 
   adaptQuality(raw);
@@ -2045,21 +2105,35 @@ function checkOver(dt) {
 
 function adaptQuality(raw) {
   if (mode !== 'race' || settings.quality !== 'auto' || document.hidden) return;
+  if (raw > 0.25) return; // ignore shader-compile / tab-switch spikes
+  if (perf.warm < 3) {
+    perf.warm += raw;
+    return;
+  }
   perf.t += raw;
   perf.n++;
   if (perf.t < 2) return;
   const avg = perf.t / perf.n;
   perf.t = perf.n = 0;
-  if (avg > 0.025 && dprScale > 0.55) {
-    dprScale *= 0.85;
-    resize();
-  } else if (avg < 0.013 && dprScale < 1) {
+  const minScale = Math.min(window.devicePixelRatio || 1, 1.25) / basePixelRatio();
+  if (avg > 0.028) {
+    perf.slow++;
+    perf.fast = 0;
+    if (perf.slow >= 2 && dprScale > minScale) {
+      dprScale = Math.max(minScale, dprScale * 0.85);
+      perf.slow = 0;
+      resize();
+    }
+  } else if (avg < 0.015 && dprScale < 1) {
     perf.fast++;
-    if (perf.fast > 2) {
+    perf.slow = 0;
+    if (perf.fast >= 3) {
       dprScale = Math.min(1, dprScale * 1.1);
       perf.fast = 0;
       resize();
     }
+  } else {
+    perf.slow = 0;
   }
 }
 
@@ -2567,7 +2641,10 @@ function wire() {
   $('setQuality').onchange = (e) => {
     settings.quality = e.target.value;
     saveSettings();
+    dprScale = 1;
+    perf.t = perf.n = perf.fast = perf.slow = perf.warm = 0;
     resolveQuality();
+    $('mirror').classList.toggle('off', !mirrorOn());
     resize();
   };
   $('setMirror').onchange = (e) => {

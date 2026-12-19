@@ -1,6 +1,8 @@
-// Low-poly models built from vertex-coloured primitives:
-// 4 bike silhouettes (rat, sport, nitro, cop) with spinning spoked wheels, steering forks & brake/nitro FX,
-// articulated riders (elbows, knees, head look, weapons), traffic variants, pickups, and biome props.
+// Sculpted PBR motorcycles & articulated riders + low-poly vertex-coloured traffic & biome props:
+// 4 bike silhouettes (rat, sport, nitro, cop) with rounded profiled tires, alloy spokes, USD forks,
+// curved fairings, clear windscreens, sculpted tanks/tails & chrome exhausts;
+// anatomical athletic racers & police moto-officers with full-face helmets, glossy curved visors,
+// aero speed-humps, shoulder armor, knee sliders & riding boots; plus procedural PMREM env maps.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WEAPONS } from './sim/data.js';
@@ -20,6 +22,28 @@ function finish(g, color) {
     g = ni;
   }
   if (g.attributes.uv) g.deleteAttribute('uv');
+  const n = g.attributes.position.count;
+  const col = new Float32Array(n * 3);
+  _c.set(color);
+  for (let i = 0; i < n; i++) {
+    col[i * 3] = _c.r;
+    col[i * 3 + 1] = _c.g;
+    col[i * 3 + 2] = _c.b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+
+// Smooth-shaded geometry finalizer (preserves vertex normals for silky PBR reflections!)
+function smoothFinish(g, color) {
+  if (!g.attributes.normal) g.computeVertexNormals();
+  if (g.index) {
+    const ni = g.toNonIndexed();
+    g.dispose();
+    g = ni;
+  }
+  if (g.attributes.uv) g.deleteAttribute('uv');
+  if (!g.attributes.normal) g.computeVertexNormals();
   const n = g.attributes.position.count;
   const col = new Float32Array(n * 3);
   _c.set(color);
@@ -52,6 +76,45 @@ const dodec = (r, color, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy
   place(finish(new THREE.DodecahedronGeometry(r, 0), color), x, y, z, rx, ry, rz, sx, sy, sz);
 const carWheel = (r, w, color, x, y, z) => cyl(r, r, w, 12, color, x, y, z, 0, 0, Math.PI / 2);
 
+// Smooth sculpted PBR primitives
+const sBox = (w, h, d, color, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) =>
+  place(smoothFinish(new THREE.BoxGeometry(w, h, d), color), x, y, z, rx, ry, rz);
+const sCyl = (rt, rb, h, seg, color, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, open = false) =>
+  place(smoothFinish(new THREE.CylinderGeometry(rt, rb, h, seg, 1, open), color), x, y, z, rx, ry, rz);
+const sSph = (r, wSeg, hSeg, color, x = 0, y = 0, z = 0, sx = 1, sy = 1, sz = 1, rx = 0, ry = 0, rz = 0) =>
+  place(smoothFinish(new THREE.SphereGeometry(r, wSeg, hSeg), color), x, y, z, rx, ry, rz, sx, sy, sz);
+const sCap = (r, len, capSeg, radSeg, color, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) =>
+  place(smoothFinish(new THREE.CapsuleGeometry(r, len, capSeg, radSeg), color), x, y, z, rx, ry, rz, sx, sy, sz);
+const sTorus = (r, tube, radSeg, tubSeg, color, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) =>
+  place(smoothFinish(new THREE.TorusGeometry(r, tube, radSeg, tubSeg), color), x, y, z, rx, ry, rz);
+const sLathe = (pts, seg, color, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) => {
+  const vecs = pts.map(([r, py]) => new THREE.Vector2(Math.max(0.001, r), py));
+  const g = new THREE.LatheGeometry(vecs, seg);
+  g.computeVertexNormals();
+  return place(smoothFinish(g, color), x, y, z, rx, ry, rz, sx, sy, sz);
+};
+const sExtrude = (shapePts, depth, bevel, color, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
+  const sh = new THREE.Shape();
+  sh.moveTo(shapePts[0][0], shapePts[0][1]);
+  for (let i = 1; i < shapePts.length; i++) {
+    const p = shapePts[i];
+    if (p.length === 4) sh.quadraticCurveTo(p[0], p[1], p[2], p[3]);
+    else sh.lineTo(p[0], p[1]);
+  }
+  sh.closePath();
+  const g = new THREE.ExtrudeGeometry(sh, {
+    depth,
+    bevelEnabled: bevel > 0,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  g.translate(0, 0, -depth * 0.5);
+  g.computeVertexNormals();
+  return place(smoothFinish(g, color), x, y, z, rx, ry, rz);
+};
+
 export const merge = (parts) => {
   const out = mergeGeometries(parts);
   for (const p of parts) p.dispose();
@@ -66,6 +129,7 @@ export function disposeGeoMap(map) {
   }
 }
 
+// Low-poly materials for traffic & roadside props (untouched for crisp arcade look + speed)
 export const vcMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
 const paintCache = new Map();
 export function paintMat(hex) {
@@ -77,38 +141,278 @@ export function paintMat(hex) {
   return m;
 }
 
-const DARK = '#1b1c20';
-const METAL = '#889098';
-const CHROME = '#bcc4ce';
+// Procedural PBR environment reflection map (PMREM over a compact sky/sun or studio scene)
+export function createEnvMap(renderer, opts = {}) {
+  const envScene = new THREE.Scene();
+  const isStudio = !!opts.studio;
+  const isDusk = !!opts.dusk;
+  const skyTop = new THREE.Color(opts.skyTop || (isStudio ? '#3a4660' : '#3a74c4'));
+  const skyBot = new THREE.Color(opts.skyBot || (isStudio ? '#1b202b' : '#cfe2f5'));
+  const ground = new THREE.Color(opts.ground || (isStudio ? '#181a22' : '#4a5248'));
+  const sunCol = new THREE.Color(opts.sun || (isStudio ? '#fff4dc' : '#fff7e0'));
+
+  const domeGeo = new THREE.SphereGeometry(20, 20, 14);
+  const pos = domeGeo.attributes.position;
+  const cols = new Float32Array(pos.count * 3);
+  const tmp = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const ny = pos.getY(i) / 20;
+    if (ny >= 0) tmp.copy(skyBot).lerp(skyTop, Math.pow(ny, 0.55));
+    else tmp.copy(skyBot).lerp(ground, Math.min(1, Math.pow(-ny, 0.45) * 1.15));
+    cols[i * 3] = tmp.r;
+    cols[i * 3 + 1] = tmp.g;
+    cols[i * 3 + 2] = tmp.b;
+  }
+  domeGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  const domeMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide });
+  envScene.add(new THREE.Mesh(domeGeo, domeMat));
+
+  const tempGeos = [domeGeo];
+  const tempMats = [domeMat];
+
+  const addPanel = (w, h, color, intensity, x, y, z) => {
+    const g = new THREE.PlaneGeometry(w, h);
+    const col = new THREE.Color(color).multiplyScalar(intensity);
+    const m = new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(g, m);
+    mesh.position.set(x, y, z);
+    mesh.lookAt(0, 0, 0);
+    envScene.add(mesh);
+    tempGeos.push(g);
+    tempMats.push(m);
+  };
+
+  if (isStudio) {
+    // crisp overhead softbox + warm key + cool rim strips for glossy showroom bikes
+    addPanel(14, 5, '#ffffff', 1.85, 0, 12, 2);
+    addPanel(8, 5, '#ffe8c2', 2.2, 10, 6, 8);
+    addPanel(9, 4, '#8ab8ff', 1.5, -11, 5, -7);
+    addPanel(16, 2.2, '#dde6f5', 1.0, 0, 2.5, -13);
+  } else {
+    const sd = opts.sunDir || new THREE.Vector3(0.45, 0.65, 0.55);
+    const nsd = sd.clone().normalize();
+    const sunG = new THREE.CircleGeometry(isDusk ? 2.4 : 2.8, 16);
+    const sunM = new THREE.MeshBasicMaterial({
+      color: sunCol.clone().multiplyScalar(isDusk ? 2.6 : 3.2),
+      side: THREE.DoubleSide,
+    });
+    const sunMesh = new THREE.Mesh(sunG, sunM);
+    sunMesh.position.copy(nsd).multiplyScalar(17);
+    sunMesh.lookAt(0, 0, 0);
+    envScene.add(sunMesh);
+    tempGeos.push(sunG);
+    tempMats.push(sunM);
+
+    // soft horizon cloud highlights so curved helmets & visors get natural gleaming bands
+    addPanel(14, 3.2, isDusk ? '#ff9d70' : '#f4f8ff', isDusk ? 1.15 : 1.35, -9, 7, 10);
+    addPanel(12, 2.5, isDusk ? '#6882c8' : '#e4f0ff', isDusk ? 0.95 : 1.15, 11, 6, -9);
+    addPanel(10, 2.2, isDusk ? '#c86894' : '#ffffff', isDusk ? 0.9 : 1.0, 0, 14, -4);
+  }
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const rt = pmrem.fromScene(envScene, 0.025);
+  pmrem.dispose();
+  for (const g of tempGeos) g.dispose();
+  for (const m of tempMats) m.dispose();
+  return rt;
+}
+
+// Shared PBR materials for sculpted bikes, helmets, visors, chrome, rubber, leather & cops
+const bikeTrimMat = new THREE.MeshStandardMaterial({
+  vertexColors: true,
+  metalness: 0.36,
+  roughness: 0.42,
+  envMapIntensity: 0.95,
+});
+const riderSuitMat = new THREE.MeshStandardMaterial({
+  vertexColors: true,
+  metalness: 0.08,
+  roughness: 0.56,
+  envMapIntensity: 0.62,
+});
+const visorMat = new THREE.MeshPhysicalMaterial({
+  color: '#0b111b',
+  metalness: 0.18,
+  roughness: 0.05,
+  clearcoat: 1.0,
+  clearcoatRoughness: 0.04,
+  reflectivity: 1.0,
+  envMapIntensity: 1.65,
+});
+const copVisorMat = new THREE.MeshPhysicalMaterial({
+  color: '#101824',
+  metalness: 0.22,
+  roughness: 0.06,
+  clearcoat: 1.0,
+  clearcoatRoughness: 0.04,
+  envMapIntensity: 1.6,
+});
+const screenMat = new THREE.MeshPhysicalMaterial({
+  color: '#16283a',
+  metalness: 0.08,
+  roughness: 0.07,
+  transparent: true,
+  opacity: 0.64,
+  clearcoat: 1.0,
+  clearcoatRoughness: 0.04,
+  envMapIntensity: 1.4,
+  side: THREE.DoubleSide,
+});
+const copScreenMat = new THREE.MeshPhysicalMaterial({
+  color: '#a8d0ee',
+  metalness: 0.04,
+  roughness: 0.07,
+  transparent: true,
+  opacity: 0.5,
+  clearcoat: 1.0,
+  clearcoatRoughness: 0.04,
+  envMapIntensity: 1.35,
+  side: THREE.DoubleSide,
+});
+const tireMat = new THREE.MeshStandardMaterial({
+  color: '#16171b',
+  metalness: 0.04,
+  roughness: 0.85,
+  envMapIntensity: 0.35,
+});
+const chromeMat = new THREE.MeshStandardMaterial({
+  color: '#e0e7ef',
+  metalness: 0.94,
+  roughness: 0.15,
+  envMapIntensity: 1.3,
+});
+const wheelMetalMat = new THREE.MeshStandardMaterial({
+  vertexColors: true,
+  metalness: 0.84,
+  roughness: 0.22,
+  envMapIntensity: 1.25,
+});
+const riderTrimMat = new THREE.MeshStandardMaterial({
+  vertexColors: true,
+  metalness: 0.14,
+  roughness: 0.44,
+  envMapIntensity: 0.8,
+});
+const bikePaintCache = new Map();
+function bikePaintMat(hex) {
+  let m = bikePaintCache.get(hex);
+  if (!m) {
+    m = new THREE.MeshPhysicalMaterial({
+      color: hex,
+      vertexColors: true,
+      metalness: 0.34,
+      roughness: 0.24,
+      clearcoat: 0.88,
+      clearcoatRoughness: 0.13,
+      envMapIntensity: 1.15,
+    });
+    bikePaintCache.set(hex, m);
+  }
+  return m;
+}
+const helmetCache = new Map();
+function helmetPaintMat(hex) {
+  let m = helmetCache.get(hex);
+  if (!m) {
+    m = new THREE.MeshPhysicalMaterial({
+      color: hex,
+      vertexColors: true,
+      metalness: 0.14,
+      roughness: 0.2,
+      clearcoat: 0.95,
+      clearcoatRoughness: 0.1,
+      envMapIntensity: 1.15,
+    });
+    helmetCache.set(hex, m);
+  }
+  return m;
+}
+const jacketCache = new Map();
+function jacketMat(hex) {
+  let m = jacketCache.get(hex);
+  if (!m) {
+    m = new THREE.MeshStandardMaterial({
+      color: hex,
+      vertexColors: true,
+      metalness: 0.06,
+      roughness: 0.54,
+      envMapIntensity: 0.65,
+    });
+    jacketCache.set(hex, m);
+  }
+  return m;
+}
+
+const DARK = '#1a1c22';
+const CHROME = '#cdd5de';
 const TYRE = '#131417';
 
-// ---------- shared spinning spoked wheels ----------
+// ---------- shared spinning rounded-profile wheels with cast alloy spokes & brake rotors ----------
 const wheelGeoCache = {};
 function spokedWheelGeo(r, w, goldRim = false) {
   const key = `${r}|${w}|${goldRim}`;
   if (wheelGeoCache[key]) return wheelGeoCache[key];
-  const parts = [];
-  const seg = 12;
-  const treadR = r - 0.042;
-  const treadLen = (2 * Math.PI * treadR) / seg + 0.015;
-  const rimR = r - 0.088;
-  const rimLen = (2 * Math.PI * rimR) / seg + 0.01;
-  const rimCol = goldRim ? '#d4a638' : CHROME;
-  for (let i = 0; i < seg; i++) {
-    const a = (i / seg) * Math.PI * 2;
-    const cy = Math.cos(a),
-      sz = Math.sin(a);
-    parts.push(box(w, 0.084, treadLen, TYRE, 0, cy * treadR, sz * treadR, a, 0, 0));
-    parts.push(box(w * 0.64, 0.028, rimLen, rimCol, 0, cy * rimR, sz * rimR, a, 0, 0));
+
+  const tube = w * 0.52;
+  const torusR = r - tube;
+  const tire = place(
+    smoothFinish(new THREE.TorusGeometry(torusR, tube, 10, 24), '#17191e'),
+    0,
+    0,
+    0,
+    0,
+    Math.PI / 2,
+    0,
+  );
+
+  const metalParts = [];
+  const rimR = r - tube * 1.62;
+  const rimCol = goldRim ? '#d8a63c' : '#cbd3dc';
+  // machined rim lip rings on both sides
+  metalParts.push(
+    sTorus(rimR, 0.022, 7, 24, rimCol, w * 0.3, 0, 0, 0, Math.PI / 2, 0),
+    sTorus(rimR, 0.022, 7, 24, rimCol, -w * 0.3, 0, 0, 0, Math.PI / 2, 0),
+    sCyl(rimR, rimR, w * 0.62, 20, '#2a2e36', 0, 0, 0, 0, 0, Math.PI / 2, true),
+  );
+  // 5-split Y-spokes for realistic sportbike alloy look
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    for (const s of [-0.14, 0.14]) {
+      const ang = a + s;
+      const len = rimR - 0.05;
+      metalParts.push(
+        sBox(
+          0.032,
+          len,
+          0.022,
+          rimCol,
+          0,
+          Math.cos(ang) * (0.05 + len * 0.5),
+          Math.sin(ang) * (0.05 + len * 0.5),
+          ang,
+          0,
+          0,
+        ),
+      );
+    }
   }
-  for (let i = 0; i < 3; i++) {
-    const a = (i / 3) * Math.PI;
-    parts.push(box(0.036, rimR * 2, 0.026, '#9ca4ae', 0, 0, 0, a, 0, 0));
-  }
-  parts.push(cyl(0.075, 0.075, w + 0.02, 8, '#383c42', 0, 0, 0, 0, 0, Math.PI / 2));
-  // perforated brake rotor on right side
-  parts.push(cyl(r * 0.48, r * 0.48, 0.016, 10, '#cfd6de', -w * 0.52, 0, 0, 0, 0, Math.PI / 2));
-  return (wheelGeoCache[key] = merge(parts));
+  // central hub & axle caps
+  metalParts.push(
+    sCyl(0.068, 0.068, w * 0.92, 12, '#343942', 0, 0, 0, 0, 0, Math.PI / 2),
+    sCyl(0.032, 0.032, w + 0.04, 8, '#b8c0ca', 0, 0, 0, 0, 0, Math.PI / 2),
+  );
+  // floating disc brake rotor + inner anodized carrier
+  const rotorR = r * 0.52;
+  metalParts.push(
+    sCyl(rotorR, rotorR, 0.012, 16, '#cfd7e0', -w * 0.48, 0, 0, 0, 0, Math.PI / 2),
+    sCyl(rotorR * 0.62, rotorR * 0.62, 0.018, 12, '#2d3138', -w * 0.48, 0, 0, 0, 0, Math.PI / 2),
+  );
+
+  return (wheelGeoCache[key] = {
+    tire,
+    metal: merge(metalParts),
+  });
 }
 
 // ---------- shared bike indicator materials & geometries ----------
@@ -117,12 +421,13 @@ function bikeShared() {
   if (sharedFxMats) return sharedFxMats;
   const glow = softGlowTexture();
   sharedFxMats = {
-    tailGeo: new THREE.BoxGeometry(0.16, 0.065, 0.05),
-    tailDim: new THREE.MeshBasicMaterial({ color: '#9c1414' }),
+    tailGeo: new THREE.BoxGeometry(0.145, 0.036, 0.028),
+    tailDim: new THREE.MeshBasicMaterial({ color: '#8f1010' }),
     tailBright: new THREE.MeshBasicMaterial({ color: '#ff2b1c' }),
-    headGeo: new THREE.BoxGeometry(0.18, 0.1, 0.04),
-    headMat: new THREE.MeshBasicMaterial({ color: '#fff7d2' }),
-    nitroGeo: new THREE.ConeGeometry(0.085, 0.65, 7).rotateX(-Math.PI / 2),
+    headGeo: new THREE.CylinderGeometry(0.064, 0.064, 0.04, 14).rotateX(Math.PI / 2),
+    twinHeadGeo: new THREE.BoxGeometry(0.095, 0.038, 0.032),
+    headMat: new THREE.MeshBasicMaterial({ color: '#fff8dc' }),
+    nitroGeo: new THREE.ConeGeometry(0.085, 0.68, 8).rotateX(-Math.PI / 2),
     nitroMat: new THREE.MeshBasicMaterial({
       color: '#54d2ff',
       transparent: true,
@@ -130,7 +435,7 @@ function bikeShared() {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
-    nitroCoreGeo: new THREE.ConeGeometry(0.045, 0.42, 6).rotateX(-Math.PI / 2),
+    nitroCoreGeo: new THREE.ConeGeometry(0.045, 0.44, 7).rotateX(-Math.PI / 2),
     nitroCoreMat: new THREE.MeshBasicMaterial({
       color: '#fff4c8',
       transparent: true,
@@ -138,7 +443,7 @@ function bikeShared() {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
-    copBulbGeo: new THREE.BoxGeometry(0.11, 0.1, 0.1),
+    copBulbGeo: new THREE.SphereGeometry(0.068, 10, 8),
     copRedMat: new THREE.MeshBasicMaterial({ color: '#ff2030' }),
     copBlueMat: new THREE.MeshBasicMaterial({ color: '#2b78ff' }),
     poolGeo: new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
@@ -179,7 +484,7 @@ function bikeShared() {
   return sharedFxMats;
 }
 
-// ---------- bikes (4 silhouette styles: rat, sport, nitro, cop) ----------
+// ---------- sculpted bikes (4 silhouette styles: rat, sport, nitro, cop) ----------
 const bikeGeoCache = {};
 function bikeGeos(style = 'sport') {
   if (bikeGeoCache[style]) return bikeGeoCache[style];
@@ -187,167 +492,520 @@ function bikeGeos(style = 'sport') {
   const isSport = style === 'sport';
   const isNitro = style === 'nitro';
   const isCop = style === 'cop';
-  const forkCol = isSport || isNitro ? '#d6a438' : CHROME;
+  const useGoldFork = isSport || isNitro;
 
-  // static chassis + engine + exhaust + rear suspension
+  // static chassis + engine + swingarm + exhausts
   const frameParts = [
-    // crankcase + finned cylinder block + headers
-    box(0.34, 0.28, 0.48, '#2b2d34', 0, 0.46, 0.02),
-    box(0.38, 0.18, 0.32, '#444852', 0, 0.62, 0.12, 0.22),
-    box(0.4, 0.03, 0.34, METAL, 0, 0.59, 0.12, 0.22),
-    box(0.4, 0.03, 0.34, METAL, 0, 0.65, 0.13, 0.22),
-    // frame rails & steering neck
-    box(0.18, 0.08, 0.85, DARK, 0, 0.72, -0.05, 0.1),
-    box(0.14, 0.16, 0.16, DARK, 0, 0.82, 0.48, -0.32),
-    // rear swingarm & shock
-    box(0.06, 0.08, 0.68, METAL, 0.13, 0.36, -0.36, -0.04),
-    box(0.06, 0.08, 0.68, METAL, -0.13, 0.36, -0.36, -0.04),
-    cyl(0.045, 0.045, 0.32, 6, isNitro ? '#34a7ff' : '#d84028', 0, 0.55, -0.32, 0.55),
-    // footpegs at (±0.27, 0.38, -0.06)
-    box(0.56, 0.045, 0.08, METAL, 0, 0.38, -0.06),
-    // saddle
-    box(0.3, 0.11, 0.58, DARK, 0, 0.8, -0.3, 0.05),
-    box(0.24, 0.06, 0.24, '#24252b', 0, 0.76, -0.04, 0.3),
-    // rear mudguard & plate
-    box(0.2, 0.05, 0.34, DARK, 0, 0.7, -0.82, 0.45),
+    // crankcase & sculpted cylinder block
+    sCap(0.145, 0.26, 4, 10, '#2a2d35', 0, 0.45, 0.02, Math.PI / 2, 0, 0, 1.15, 1.0, 0.92),
+    sBox(0.32, 0.2, 0.3, '#3c414b', 0, 0.62, 0.14, 0.24),
+    // cooling fins / valve covers
+    sBox(0.36, 0.026, 0.32, '#8b94a0', 0, 0.58, 0.13, 0.24),
+    sBox(0.36, 0.026, 0.32, '#8b94a0', 0, 0.64, 0.14, 0.24),
+    sBox(0.36, 0.026, 0.32, '#8b94a0', 0, 0.7, 0.16, 0.24),
+    // clutch cover dome on right & stator cover on left
+    sCyl(0.095, 0.105, 0.055, 12, '#626974', -0.175, 0.44, -0.02, 0, 0, Math.PI / 2),
+    sCyl(0.08, 0.088, 0.05, 12, '#5a606a', 0.175, 0.44, 0.06, 0, 0, Math.PI / 2),
+    // twin-spar aluminum / steel frame beams
+    sBox(0.048, 0.095, 0.66, isRat ? '#2a2d33' : '#969fa9', 0.14, 0.72, 0.09, 0.18, 0.06, 0),
+    sBox(0.048, 0.095, 0.66, isRat ? '#2a2d33' : '#969fa9', -0.14, 0.72, 0.09, 0.18, -0.06, 0),
+    sCyl(0.06, 0.06, 0.16, 10, '#262930', 0, 0.84, 0.47, -0.32),
+    // rear subframe struts
+    sCyl(0.024, 0.024, 0.52, 8, '#363b44', 0.1, 0.74, -0.44, Math.PI / 2 - 0.36),
+    sCyl(0.024, 0.024, 0.52, 8, '#363b44', -0.1, 0.74, -0.44, Math.PI / 2 - 0.36),
+    // rear swingarm + rear brake caliper + monoshock coil
+    sBox(0.052, 0.085, 0.7, isRat ? '#464b54' : '#8b94a0', 0.125, 0.36, -0.37, -0.04),
+    sBox(0.052, 0.085, 0.7, isRat ? '#464b54' : '#8b94a0', -0.125, 0.36, -0.37, -0.04),
+    sBox(0.058, 0.08, 0.095, '#d63a28', -0.1, 0.45, -0.57, 0.25), // rear brake caliper
+    sCyl(0.042, 0.042, 0.3, 10, isNitro ? '#2aa8ff' : '#d84028', 0, 0.55, -0.33, 0.55),
+    sCyl(0.022, 0.022, 0.34, 8, '#d4dce6', 0, 0.55, -0.33, 0.55),
+    // rear axle / footpegs (aligned to (±0.27, 0.38, -0.06))
+    sCyl(0.02, 0.02, 0.58, 8, '#7b838e', 0, 0.38, -0.06, 0, 0, Math.PI / 2),
+    sBox(0.08, 0.026, 0.065, '#1e2026', 0.27, 0.38, -0.06),
+    sBox(0.08, 0.026, 0.065, '#1e2026', -0.27, 0.38, -0.06),
+    // contoured rider saddle + pillion step
+    sCap(0.115, 0.34, 5, 10, '#18191e', 0, 0.785, -0.24, Math.PI / 2 + 0.06, 0, 0, 1.28, 0.58, 1.0),
+    sCap(0.095, 0.16, 4, 8, '#22242b', 0, 0.855, -0.5, Math.PI / 2 + 0.12, 0, 0, 1.15, 0.55, 1.0),
+    // license plate fender & rear hugger
+    sExtrude(
+      [
+        [-0.08, 0],
+        [0.08, 0],
+        [0.055, -0.26],
+        [-0.055, -0.26],
+      ],
+      0.03,
+      0.008,
+      DARK,
+      0,
+      0.78,
+      -0.8,
+      0.55,
+      0,
+      0,
+    ),
+    // radiator core up front
+    sBox(0.32, 0.24, 0.06, '#3a3f47', 0, 0.56, 0.36, -0.3),
+    // metallic fuel filler cap
+    sCyl(0.048, 0.05, 0.022, 12, '#cfd7e0', 0, 0.995, 0.18, -0.06),
   ];
 
-  // exhausts
+  const chromeParts = [];
+
+  // exhaust headers & canisters
   if (isRat) {
-    frameParts.push(
-      cyl(0.042, 0.048, 0.82, 7, '#686e76', -0.21, 0.42, -0.44, Math.PI / 2 - 0.16),
-      cyl(0.03, 0.03, 0.06, 6, '#111', -0.21, 0.48, -0.86, Math.PI / 2 - 0.16),
+    chromeParts.push(
+      sCyl(0.028, 0.028, 0.38, 8, '#8a8f96', -0.17, 0.44, 0.12, 0.9),
+      sCyl(0.038, 0.052, 0.62, 10, '#7c828a', -0.22, 0.42, -0.45, Math.PI / 2 - 0.16),
     );
+    frameParts.push(sCyl(0.036, 0.036, 0.07, 10, '#141519', -0.22, 0.48, -0.77, Math.PI / 2 - 0.16));
   } else {
     for (const sx of [-1, 1]) {
-      frameParts.push(
-        cyl(0.045, 0.052, 0.82, 7, isNitro ? '#8a98a8' : CHROME, sx * 0.21, 0.42, -0.45, Math.PI / 2 - 0.16),
-        cyl(0.032, 0.032, 0.06, 6, '#111', sx * 0.21, 0.48, -0.87, Math.PI / 2 - 0.16),
+      const exX = sx * 0.21;
+      chromeParts.push(
+        sCyl(0.024, 0.024, 0.42, 8, '#c8d0d8', sx * 0.15, 0.44, 0.12, 0.92),
+        sCyl(0.032, 0.036, 0.34, 8, '#b8c2cc', sx * 0.19, 0.37, -0.12, Math.PI / 2 - 0.12),
+        sCap(
+          0.054,
+          0.42,
+          5,
+          10,
+          isNitro ? '#96a4b4' : '#d8e0e8',
+          exX,
+          0.46,
+          -0.55,
+          Math.PI / 2 - 0.22,
+          0,
+          0,
+          0.88,
+          1.12,
+          1.0,
+        ),
       );
+      // dark beveled exhaust tip cap
+      frameParts.push(sCyl(0.044, 0.048, 0.075, 10, '#181a20', exX, 0.51, -0.78, Math.PI / 2 - 0.22));
     }
   }
 
-  // style-specific frame details
+  // style-specific frame/aero details
   if (isSport || isNitro) {
     frameParts.push(
-      box(0.38, 0.18, 0.56, '#22242a', 0, 0.35, 0.1, -0.1), // belly pan
-      box(0.32, 0.22, 0.14, '#1a2430', 0, 1.06, 0.58, -0.68), // frame-mounted tinted screen
+      // sculpted lower belly pan
+      sCap(0.145, 0.38, 4, 10, '#22242c', 0, 0.33, 0.14, Math.PI / 2 - 0.06, 0, 0, 1.25, 0.65, 1.0),
+      // dark dash / instrument bezel
+      sBox(0.22, 0.09, 0.07, '#191b22', 0, 1.01, 0.53, -0.45),
+      // compact fairing mirrors
+      sBox(0.09, 0.042, 0.06, '#1a1c22', 0.29, 1.08, 0.52, 0, -0.25, 0.22),
+      sBox(0.09, 0.042, 0.06, '#1a1c22', -0.29, 1.08, 0.52, 0, 0.25, -0.22),
+      sCyl(0.014, 0.014, 0.14, 6, '#282b34', 0.22, 1.04, 0.54, 0, 0, -0.65),
+      sCyl(0.014, 0.014, 0.14, 6, '#282b34', -0.22, 1.04, 0.54, 0, 0, 0.65),
     );
   }
   if (isNitro) {
-    // visible metallic blue twin N2O cylinders beside tail
     for (const sx of [-1, 1]) {
       frameParts.push(
-        cyl(0.055, 0.055, 0.36, 8, '#1fa8ff', sx * 0.17, 0.76, -0.62, Math.PI / 2 + 0.2),
-        cyl(0.03, 0.03, 0.06, 6, '#e8c448', sx * 0.17, 0.8, -0.43, Math.PI / 2 + 0.2),
+        sCap(0.056, 0.26, 5, 10, '#169eff', sx * 0.175, 0.77, -0.63, Math.PI / 2 + 0.22),
+        sCyl(0.026, 0.026, 0.07, 8, '#e8c448', sx * 0.175, 0.82, -0.44, Math.PI / 2 + 0.22),
+        // mounting strap rings
+        sTorus(0.057, 0.008, 6, 12, '#cfd6de', sx * 0.175, 0.78, -0.56, 0.22, 0, 0),
+        sTorus(0.057, 0.008, 6, 12, '#cfd6de', sx * 0.175, 0.75, -0.7, 0.22, 0, 0),
       );
     }
   }
   if (isCop) {
+    chromeParts.push(
+      // highway crash bars
+      sTorus(0.24, 0.022, 7, 14, '#e0e6ec', 0.14, 0.48, 0.22, 0, 0.35, 0),
+      sTorus(0.24, 0.022, 7, 14, '#e0e6ec', -0.14, 0.48, 0.22, 0, -0.35, 0),
+    );
     frameParts.push(
-      box(0.56, 0.05, 0.24, CHROME, 0, 0.44, 0.22), // crash bar
-      box(0.44, 0.32, 0.05, '#b8d8f0', 0, 1.18, 0.55, -0.35), // tall police windscreen
-      // dual saddlebags + side reflectors + rear strobe mast
-      box(0.16, 0.28, 0.48, '#e6e8ec', 0.27, 0.66, -0.58),
-      box(0.16, 0.28, 0.48, '#e6e8ec', -0.27, 0.66, -0.58),
-      box(0.04, 0.06, 0.16, '#ff3322', 0.36, 0.68, -0.62),
-      box(0.04, 0.06, 0.16, '#ff3322', -0.36, 0.68, -0.62),
-      cyl(0.03, 0.035, 0.48, 6, DARK, 0, 1.04, -0.82),
-      box(0.36, 0.11, 0.11, '#262830', 0, 1.24, -0.82), // dark strobe housing
+      // contoured police hard saddlebags
+      sCap(0.115, 0.28, 5, 10, '#e8ebf0', 0.27, 0.66, -0.58, Math.PI / 2, 0, 0, 0.75, 1.0, 1.15),
+      sCap(0.115, 0.28, 5, 10, '#e8ebf0', -0.27, 0.66, -0.58, Math.PI / 2, 0, 0, 0.75, 1.0, 1.15),
+      // red side reflectors on saddlebags
+      sBox(0.022, 0.05, 0.15, '#ff3322', 0.355, 0.68, -0.6),
+      sBox(0.022, 0.05, 0.15, '#ff3322', -0.355, 0.68, -0.6),
+      // rear strobe mast & sleek aero light bar
+      sCyl(0.026, 0.032, 0.46, 8, DARK, 0, 1.04, -0.82),
+      sCap(0.048, 0.26, 4, 8, '#242730', 0, 1.24, -0.82, 0, 0, Math.PI / 2),
+      // police mirrors
+      sCyl(0.012, 0.012, 0.18, 6, '#cfd6de', 0.28, 1.11, 0.48, 0, 0, -0.3),
+      sCyl(0.012, 0.012, 0.18, 6, '#cfd6de', -0.28, 1.11, 0.48, 0, 0, 0.3),
+      sBox(0.1, 0.06, 0.03, '#1e2026', 0.32, 1.19, 0.48),
+      sBox(0.1, 0.06, 0.03, '#1e2026', -0.32, 1.19, 0.48),
     );
   }
 
-  // painted bodywork
+  // sculpted painted bodywork (tank + tail cowl + style fairings)
   const paintParts = [
-    box(0.34, 0.24, 0.48, '#fff', 0, 0.86, 0.15, -0.05), // tank
-    box(0.28, 0.14, 0.44, '#fff', 0, 0.85, -0.66, 0.18), // tail cowl
+    // contoured fuel tank (wider front shoulders, tapers to knee recess at saddle)
+    sSph(0.185, 14, 10, '#fff', 0, 0.86, 0.18, 1.05, 0.72, 1.38, -0.1, 0, 0),
+    sSph(0.145, 12, 8, '#fff', 0, 0.82, 0.0, 0.82, 0.68, 1.05, 0.14, 0, 0),
+    // swept aerodynamic tail cowl
+    sLathe(
+      [
+        [0.01, -0.28],
+        [0.095, -0.2],
+        [0.145, -0.02],
+        [0.13, 0.16],
+        [0.075, 0.26],
+      ],
+      12,
+      '#fff',
+      0,
+      0.86,
+      -0.66,
+      Math.PI / 2 - 0.18,
+      0,
+      0,
+      1.05,
+      1.0,
+      0.55,
+    ),
   ];
+
+  let screenGeo = null;
   if (isRat) {
-    paintParts.push(box(0.3, 0.16, 0.26, '#fff', 0, 0.83, 0.22, 0.1));
-  } else if (isSport) {
+    // raw sculpted roadster tank cheeks + minimal flyscreen cowl
+    paintParts.push(sSph(0.13, 10, 8, '#fff', 0, 0.85, 0.26, 1.08, 0.7, 0.95));
+  } else if (isSport || isNitro) {
+    // sleek sculpted aerodynamic nose fairing + twin angled side fairings
     paintParts.push(
-      box(0.42, 0.34, 0.32, '#fff', 0, 0.88, 0.56, -0.38),
-      box(0.42, 0.3, 0.42, '#fff', 0, 0.66, 0.22, -0.15),
+      sSph(0.195, 16, 12, '#fff', 0, 0.88, 0.57, 0.9, 0.72, 1.28, -0.32, 0, 0),
+      // twin sculpted side fairings wrapping radiator & frame
+      sSph(0.165, 14, 10, '#fff', 0.12, 0.65, 0.28, 0.62, 1.02, 1.48, -0.18, 0.12, 0),
+      sSph(0.165, 14, 10, '#fff', -0.12, 0.65, 0.28, 0.62, 1.02, 1.48, -0.18, -0.12, 0),
     );
-  } else if (isNitro) {
-    paintParts.push(
-      box(0.44, 0.3, 0.4, '#fff', 0, 0.88, 0.6, -0.44), // aero nose
-      box(0.46, 0.3, 0.46, '#fff', 0, 0.66, 0.24, -0.15), // side fairings
-      box(0.36, 0.06, 0.16, '#fff', 0, 0.96, -0.86, 0.25), // tail wing
+    // aggressive center ram-air intake scoop in nose
+    frameParts.push(sBox(0.09, 0.05, 0.08, '#14161c', 0, 0.83, 0.76, -0.25));
+    if (isNitro) {
+      // aggressive aero winglets + swept rear spoiler wing
+      paintParts.push(
+        sBox(0.15, 0.022, 0.11, '#fff', 0.22, 0.84, 0.6, 0.15, -0.25, -0.18),
+        sBox(0.15, 0.022, 0.11, '#fff', -0.22, 0.84, 0.6, 0.15, 0.25, 0.18),
+        sBox(0.36, 0.032, 0.12, '#fff', 0, 0.96, -0.88, 0.26),
+        sBox(0.028, 0.095, 0.11, '#22242c', 0.15, 0.91, -0.85, 0.18),
+        sBox(0.028, 0.095, 0.11, '#22242c', -0.15, 0.91, -0.85, 0.18),
+      );
+    }
+    // curved smoked windscreen bubble centered on +Z front (theta=0 is +Z in CylinderGeometry!)
+    screenGeo = place(
+      new THREE.CylinderGeometry(0.145, 0.175, 0.34, 16, 1, true, -0.92, 1.84),
+      0,
+      1.045,
+      0.56,
+      -0.84,
+      0,
+      0,
+      0.96,
+      1.0,
+      0.88,
     );
+    screenGeo.computeVertexNormals();
   } else if (isCop) {
+    // full sculpted touring batwing fairing + navy police lower panels
     paintParts.push(
-      box(0.5, 0.36, 0.34, '#fff', 0, 0.9, 0.56, -0.3),
-      box(0.46, 0.26, 0.34, '#1b2a4a', 0, 0.64, 0.32, -0.1), // blue police lower fairing
-      box(0.36, 0.06, 0.32, '#1b2a4a', 0, 0.96, 0.15), // tank stripe
+      sSph(0.245, 14, 10, '#fff', 0, 0.92, 0.56, 1.06, 0.78, 1.0, -0.24, 0, 0),
+      sSph(0.18, 12, 8, '#1b2d52', 0.13, 0.65, 0.32, 0.72, 0.95, 1.15, -0.12, 0.08, 0),
+      sSph(0.18, 12, 8, '#1b2d52', -0.13, 0.65, 0.32, 0.72, 0.95, 1.15, -0.12, -0.08, 0),
+      // crisp navy tank stripe
+      sSph(0.14, 10, 8, '#1b2d52', 0, 0.945, 0.18, 0.68, 0.42, 1.25, -0.1, 0, 0),
     );
+    // tall curved police windscreen centered on +Z front (theta=0 is +Z in CylinderGeometry!)
+    screenGeo = place(
+      new THREE.CylinderGeometry(0.23, 0.245, 0.38, 18, 1, true, -0.96, 1.92),
+      0,
+      1.2,
+      0.53,
+      -0.38,
+      0,
+      0,
+      1.0,
+      1.0,
+      0.78,
+    );
+    screenGeo.computeVertexNormals();
   }
 
   // steering fork group (pivots around (0, 0, 0.54) in bike space)
   const forkFrameParts = [
-    cyl(0.032, 0.032, 0.68, 7, forkCol, 0.1, 0.62, 0.1, -0.32),
-    cyl(0.032, 0.032, 0.68, 7, forkCol, -0.1, 0.62, 0.1, -0.32),
-    box(0.28, 0.05, 0.09, DARK, 0, 0.92, -0.01),
-    // handlebars with grips at (±0.34, 0.98, -0.04) relative to fork pivot (0,0,0.54)
-    box(0.72, 0.042, 0.042, DARK, 0, 0.98, -0.04),
-    box(0.14, 0.055, 0.055, '#111', 0.32, 0.98, -0.04),
-    box(0.14, 0.055, 0.055, '#111', -0.32, 0.98, -0.04),
-    // headlight bucket
-    box(0.22, 0.15, 0.14, DARK, 0, 0.9, 0.16),
+    // lower dark/alloy fork sliders & front brake caliper
+    sCyl(0.036, 0.034, 0.3, 10, '#2a2e36', 0.1, 0.46, 0.15, -0.32),
+    sCyl(0.036, 0.034, 0.3, 10, '#2a2e36', -0.1, 0.46, 0.15, -0.32),
+    sBox(0.06, 0.09, 0.1, '#d63a28', -0.095, 0.4, 0.08, -0.32), // front brake caliper
+    // sculpted triple clamp bridges
+    sCap(0.032, 0.22, 4, 8, '#262930', 0, 0.92, -0.01, 0, 0, Math.PI / 2),
+    sCap(0.028, 0.22, 4, 8, '#262930', 0, 0.78, 0.035, 0, 0, Math.PI / 2),
+    // tubular / clip-on handlebars + rubber grips + brake/clutch levers (grips at (±0.34, 0.98, -0.04))
+    sCyl(0.018, 0.018, 0.72, 8, '#262930', 0, 0.98, -0.04, 0, 0, Math.PI / 2),
+    sCyl(0.028, 0.028, 0.15, 10, '#121317', 0.32, 0.98, -0.04, 0, 0, Math.PI / 2),
+    sCyl(0.028, 0.028, 0.15, 10, '#121317', -0.32, 0.98, -0.04, 0, 0, Math.PI / 2),
+    sBox(0.11, 0.014, 0.018, '#b8c0ca', 0.3, 0.97, 0.015, 0, -0.12, 0),
+    sBox(0.11, 0.014, 0.018, '#b8c0ca', -0.3, 0.97, 0.015, 0, 0.12, 0),
   ];
-  const forkPaintParts = [box(0.18, 0.05, 0.36, '#fff', 0, 0.67, 0.2, 0.05)]; // front fender
+  const forkChromeParts = [
+    sCyl(0.031, 0.031, 0.44, 10, useGoldFork ? '#d8a63c' : '#dce3eb', 0.1, 0.74, 0.06, -0.32),
+    sCyl(0.031, 0.031, 0.44, 10, useGoldFork ? '#d8a63c' : '#dce3eb', -0.1, 0.74, 0.06, -0.32),
+  ];
+  if (isRat || isCop) {
+    // classic sculpted chrome/black round headlight bucket positioned cleanly ahead of fairing
+    const hz = isCop ? 0.23 : 0.17;
+    forkFrameParts.push(sSph(0.1, 12, 10, '#1c1e24', 0, 0.9, hz, 1.0, 0.95, 0.85));
+    forkChromeParts.push(sTorus(0.088, 0.012, 8, 16, '#dce3eb', 0, 0.9, hz + 0.05, 0, 0, 0));
+  } else {
+    forkFrameParts.push(sBox(0.24, 0.09, 0.1, '#1a1c22', 0, 0.9, 0.21));
+  }
 
-  const wFront = spokedWheelGeo(0.33, 0.13, isNitro || isSport);
-  const wRear = spokedWheelGeo(0.34, 0.17, isNitro || isSport);
+  // curved front wheel fender (solid rounded arch wrapping top of front tire)
+  const forkPaintParts = [
+    sCap(0.065, 0.22, 5, 10, '#fff', 0, 0.67, 0.19, Math.PI / 2 + 0.08, 0, 0, 1.32, 0.45, 1.0),
+    sBox(0.036, 0.14, 0.14, '#fff', 0.088, 0.6, 0.15, -0.25),
+    sBox(0.036, 0.14, 0.14, '#fff', -0.088, 0.6, 0.15, -0.25),
+  ];
+
+  const wFront = spokedWheelGeo(0.33, 0.13, useGoldFork);
+  const wRear = spokedWheelGeo(0.34, 0.17, useGoldFork);
 
   bikeGeoCache[style] = {
     frame: merge(frameParts),
     paint: merge(paintParts),
+    chrome: chromeParts.length ? merge(chromeParts) : null,
     forkFrame: merge(forkFrameParts),
+    forkChrome: merge(forkChromeParts),
+    forkMetalMat: wheelMetalMat,
     forkPaint: merge(forkPaintParts),
+    screen: screenGeo,
+    screenMat: isCop ? copScreenMat : screenMat,
     wFront,
     wRear,
+    wheelMetalMat,
+    twinHead: isSport || isNitro,
   };
   return bikeGeoCache[style];
 }
 
-// ---------- articulated rider parts ----------
-let riderGeo = null;
-function riderGeos() {
-  if (riderGeo) return riderGeo;
-  riderGeo = {
-    torso: merge([
-      box(0.42, 0.56, 0.26, '#fff', 0, 0.28, 0),
-      box(0.44, 0.09, 0.28, '#28282c', 0, 0.04, 0), // belt
-      box(0.1, 0.07, 0.04, CHROME, 0, 0.04, 0.15), // buckle
-      box(0.46, 0.12, 0.28, '#fff', 0, 0.5, 0), // shoulder yoke
-      box(0.14, 0.38, 0.03, '#e8e8e8', 0, 0.31, -0.135), // back racing stripe
-    ]),
-    head: merge([
-      box(0.28, 0.28, 0.32, '#fff', 0, 0.16, 0.01),
-      box(0.26, 0.1, 0.28, '#fff', 0, 0.31, 0.0), // helmet dome crown
-      box(0.25, 0.12, 0.06, '#0d1218', 0, 0.18, 0.165), // tinted visor
-      box(0.22, 0.025, 0.02, '#4a6a82', 0, 0.22, 0.19), // visor glint
-      box(0.11, 0.1, 0.11, '#222', 0, 0.02, 0), // neck collar
-    ]),
-    upperArm: merge([
-      box(0.13, 0.13, 0.28, '#fff', 0, 0, 0.135),
-      box(0.145, 0.145, 0.08, '#282a30', 0, 0, 0.25), // elbow pad
-    ]),
-    foreArm: merge([
-      box(0.115, 0.115, 0.24, '#fff', 0, 0, 0.12),
-      box(0.13, 0.125, 0.13, '#18181c', 0, 0, 0.26), // leather glove / fist
-    ]),
-    thigh: merge([
-      box(0.16, 0.35, 0.17, '#28364c', 0, -0.175, 0),
-      box(0.175, 0.1, 0.19, '#1d2026', 0, -0.33, 0.02), // knee pad
-    ]),
-    shin: merge([
-      box(0.14, 0.34, 0.15, '#243044', 0, -0.17, 0),
-      box(0.16, 0.14, 0.26, '#141416', 0, -0.35, 0.05), // riding boot
-    ]),
+// ---------- sculpted articulated rider & police moto-officer parts ----------
+const riderGeoCache = {};
+function riderGeos(isCop = false) {
+  const key = isCop ? 'cop' : 'racer';
+  if (riderGeoCache[key]) return riderGeoCache[key];
+
+  // --- Anatomical Torso (base tinted by jacket color; trim un-tinted for crisp badges, stripes & armor!) ---
+  const torsoBaseParts = [
+    // sculpted V-tapered leather racing jacket torso
+    sLathe(
+      [
+        [0.145, 0.02],
+        [0.155, 0.1],
+        [0.165, 0.22],
+        [0.195, 0.36],
+        [0.215, 0.45],
+        [0.185, 0.51],
+        [0.105, 0.545],
+      ],
+      16,
+      '#fff',
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1.08,
+      1.0,
+      0.68,
+    ),
+    // rounded upper chest / pectoral contour
+    sSph(0.145, 12, 8, '#fff', 0.065, 0.39, 0.045, 0.92, 0.78, 0.72),
+    sSph(0.145, 12, 8, '#fff', -0.065, 0.39, 0.045, 0.92, 0.78, 0.72),
+    // fitted jacket deltoid shoulder caps (blend seamlessly into upper arms)
+    sSph(0.088, 12, 10, '#fff', 0.215, 0.47, 0.01, 1.0, 0.88, 1.05),
+    sSph(0.088, 12, 10, '#fff', -0.215, 0.47, 0.01, 1.0, 0.88, 1.05),
+  ];
+  const torsoTrimParts = [
+    // rounded pelvis / hip seat base
+    sSph(0.14, 12, 10, isCop ? '#18243a' : '#23262e', 0, 0.015, 0, 1.32, 0.72, 0.92),
+    // waist belt & metallic buckle
+    sTorus(0.155, 0.024, 7, 16, '#1a1c22', 0, 0.06, 0, Math.PI / 2, 0, 0),
+    sBox(0.08, 0.05, 0.032, '#cfd7e0', 0, 0.06, 0.155),
+    // mandarin racing neck collar
+    sTorus(0.095, 0.026, 8, 16, '#191b22', 0, 0.535, 0.005, Math.PI / 2, 0, 0),
+    // subtle low-profile shoulder slider pads tucked cleanly over deltoids
+    sSph(0.062, 10, 8, '#23262f', 0.238, 0.485, 0.01, 0.65, 0.78, 1.12),
+    sSph(0.062, 10, 8, '#23262f', -0.238, 0.485, 0.01, 0.65, 0.78, 1.12),
+    // front zipper & chest panel seam
+    sBox(0.018, 0.42, 0.02, '#1d2026', 0, 0.29, 0.148),
+  ];
+
+  if (isCop) {
+    // High-vis patrol officer stripes, epaulettes, chest badge & utility duty belt pouches
+    torsoTrimParts.push(
+      sBox(0.3, 0.065, 0.025, '#d8f028', 0, 0.41, -0.148),
+      sBox(0.26, 0.055, 0.025, '#d8f028', 0, 0.24, -0.136),
+      sBox(0.11, 0.048, 0.025, '#d8f028', 0.11, 0.41, 0.156),
+      sBox(0.11, 0.048, 0.025, '#d8f028', -0.11, 0.41, 0.156),
+      sBox(0.05, 0.06, 0.022, '#e4c860', 0.1, 0.355, 0.165),
+      sBox(0.05, 0.09, 0.045, '#181a20', -0.12, 0.46, 0.135),
+      sBox(0.075, 0.075, 0.055, '#181a20', 0.17, 0.07, 0.06),
+      sBox(0.075, 0.075, 0.055, '#181a20', -0.17, 0.07, 0.06),
+      sBox(0.09, 0.07, 0.05, '#181a20', 0.1, 0.07, -0.12),
+      sBox(0.09, 0.07, 0.05, '#181a20', -0.1, 0.07, -0.12),
+      sBox(0.09, 0.022, 0.055, '#e8e8ee', 0.19, 0.545, 0.01, 0, 0, -0.22),
+      sBox(0.09, 0.022, 0.055, '#e8e8ee', -0.19, 0.545, 0.01, 0, 0, 0.22),
+    );
+  } else {
+    // Sleek MotoGP aero speed-hump + contoured spine ridge + subtle stitched flex panels
+    torsoBaseParts.push(sCap(0.084, 0.18, 6, 12, '#fff', 0, 0.38, -0.118, 0.2, 0, 0, 1.18, 1.0, 0.72));
+    torsoTrimParts.push(
+      sCap(0.028, 0.19, 5, 10, '#e6e8ee', 0, 0.38, -0.172, 0.2, 0, 0, 1.25, 1.0, 0.55),
+      sCap(0.015, 0.22, 4, 8, '#1e2129', 0.092, 0.3, -0.122, 0.08, 0, -0.14, 1.0, 1.0, 0.55),
+      sCap(0.015, 0.22, 4, 8, '#1e2129', -0.092, 0.3, -0.122, 0.08, 0, 0.14, 1.0, 1.0, 0.55),
+      // contoured lower back flex accordion leather panel
+      sCap(0.024, 0.16, 4, 8, '#20232b', 0, 0.16, -0.118, 0, 0, Math.PI / 2, 0.65, 1.0, 0.75),
+      sCap(0.024, 0.14, 4, 8, '#20232b', 0, 0.115, -0.114, 0, 0, Math.PI / 2, 0.65, 1.0, 0.75),
+    );
+  }
+
+  // --- Full-Face Aerodynamic Racing Helmet (base tinted by helmet color; trim un-tinted!) ---
+  const headBaseParts = [
+    // sculpted aerodynamic helmet shell
+    sSph(0.148, 18, 14, '#fff', 0, 0.17, -0.004, 0.96, 1.04, 1.15),
+    // contoured chin bar extending forward & slightly down
+    sSph(0.105, 14, 10, '#fff', 0, 0.1, 0.078, 1.02, 0.72, 0.96, 0.18, 0, 0),
+  ];
+  const headTrimParts = [
+    // balaclava / neck cylinder connecting cleanly into collar
+    sCyl(0.082, 0.096, 0.11, 12, '#1c1e24', 0, 0.02, 0),
+    // recessed chin air-intake vent
+    sBox(0.085, 0.026, 0.032, '#16181e', 0, 0.098, 0.165, 0.12),
+    // visor side pivot pods
+    sCyl(0.028, 0.028, 0.022, 10, '#20232b', 0.14, 0.165, 0.028, 0, 0, Math.PI / 2),
+    sCyl(0.028, 0.028, 0.022, 10, '#20232b', -0.14, 0.165, 0.028, 0, 0, Math.PI / 2),
+    // visor brow rubber gasket trim
+    place(
+      smoothFinish(new THREE.SphereGeometry(0.151, 14, 4, Math.PI * 0.5 - 1.06, 2.12, 1.0, 0.1), '#181a20'),
+      0,
+      0.17,
+      0.0,
+      0,
+      0,
+      0,
+      0.96,
+      1.04,
+      1.15,
+    ),
+    // helmet base neck trim ring
+    sTorus(0.108, 0.018, 7, 16, '#181a20', 0, 0.055, -0.01, Math.PI / 2 + 0.08, 0, 0),
+  ];
+
+  if (isCop) {
+    headTrimParts.push(
+      sTorus(0.132, 0.014, 6, 18, '#1a2c50', 0, 0.245, -0.01, Math.PI / 2 - 0.1, 0, 0),
+      sBox(0.05, 0.054, 0.024, '#e8c848', 0, 0.255, 0.136, -0.35),
+      sBox(0.16, 0.032, 0.025, '#d8f028', 0, 0.15, -0.166),
+      sBox(0.024, 0.045, 0.07, '#1a1c22', 0.148, 0.125, -0.02),
+    );
+  } else {
+    headTrimParts.push(
+      // sculpted curved rear aero spoiler (sleek MotoGP ducktail)
+      sCap(0.018, 0.11, 4, 8, '#1a1d24', 0, 0.258, -0.148, 0, 0, Math.PI / 2, 0.75, 1.0, 1.9),
+      // twin flush crown aero intake ducts
+      sCap(0.014, 0.065, 4, 8, '#20232b', 0.052, 0.308, -0.005, Math.PI / 2 - 0.1, 0, 0, 1.15, 1.0, 0.6),
+      sCap(0.014, 0.065, 4, 8, '#20232b', -0.052, 0.308, -0.005, Math.PI / 2 - 0.1, 0, 0, 1.15, 1.0, 0.6),
+      // flush curved center racing stripe hugging helmet shell contour
+      place(
+        smoothFinish(new THREE.SphereGeometry(0.15, 12, 10, Math.PI * 1.5 - 0.18, 0.36, 0.12, 1.45), '#f0f2f6'),
+        0,
+        0.17,
+        -0.004,
+        0,
+        0,
+        0,
+        0.96,
+        1.04,
+        1.15,
+      ),
+      place(
+        smoothFinish(new THREE.SphereGeometry(0.15, 8, 6, Math.PI * 0.5 - 0.18, 0.36, 0.12, 0.86), '#f0f2f6'),
+        0,
+        0.17,
+        -0.004,
+        0,
+        0,
+        0,
+        0.96,
+        1.04,
+        1.15,
+      ),
+    );
+  }
+
+  // Dedicated recessed curved glossy dark tinted visor (catches real sky/sun PBR specular reflections!)
+  const visorGeo = place(
+    new THREE.SphereGeometry(0.153, 18, 10, Math.PI * 0.5 - 1.04, 2.08, 1.08, 0.58),
+    0,
+    0.17,
+    0.002,
+    0,
+    0,
+    0,
+    0.96,
+    1.04,
+    1.15,
+  );
+  visorGeo.computeVertexNormals();
+
+  // --- Articulated Upper Arm (shoulder ball + tapered sleeve; elbow puck un-tinted!) ---
+  const upperArmBaseParts = [
+    sSph(0.072, 10, 8, '#fff', 0, 0, 0.015),
+    sCap(0.066, 0.18, 4, 10, '#fff', 0, 0, 0.14, Math.PI / 2, 0, 0),
+  ];
+  const upperArmTrimParts = [sSph(0.062, 10, 8, '#1e2028', 0, 0, 0.268, 1.0, 0.96, 1.02)];
+
+  // --- Articulated Forearm & Padded Racing Glove (gripping handlebar at z=0.27) ---
+  const foreArmBaseParts = [sCap(0.054, 0.15, 4, 10, '#fff', 0, 0, 0.11, Math.PI / 2, 0, 0)];
+  const foreArmTrimParts = [
+    sCyl(0.062, 0.054, 0.07, 10, '#181a20', 0, 0, 0.185, Math.PI / 2, 0, 0),
+    sSph(0.062, 10, 8, '#16181e', 0, -0.005, 0.262, 0.95, 0.88, 1.12),
+    sBox(0.078, 0.022, 0.044, '#444a55', 0, 0.04, 0.258), // carbon knuckle protector
+  ];
+
+  // --- Articulated Thigh + Knee Slider Puck ---
+  const legCol = isCop ? '#18243a' : '#26344c';
+  const thighParts = [
+    sSph(0.088, 10, 8, legCol, 0, 0, 0),
+    sCyl(0.084, 0.068, 0.3, 12, legCol, 0, -0.17, 0),
+    sBox(0.075, 0.14, 0.032, '#1a1c22', 0, -0.18, 0.07),
+    sSph(0.074, 10, 8, '#1c1f26', 0, -0.335, 0.014, 1.0, 1.02, 1.08),
+    sBox(0.066, 0.095, 0.026, '#e2e4ea', 0, -0.335, 0.086), // knee slider puck
+  ];
+
+  // --- Articulated Calf & Angled Motorcycle Riding Boot ---
+  const bootCol = '#141519';
+  const shinParts = [
+    sCyl(0.068, 0.052, 0.28, 12, isCop ? '#181a20' : legCol, 0, -0.15, -0.006),
+    sBox(0.062, 0.19, 0.03, bootCol, 0, -0.17, 0.056),
+    sCyl(0.058, 0.058, 0.085, 10, bootCol, 0, -0.295, 0.0),
+    sSph(0.066, 10, 8, bootCol, 0, -0.345, 0.062, 1.05, 0.78, 1.85),
+    sBox(0.118, 0.024, 0.22, '#24262d', 0, -0.388, 0.065),
+    sBox(0.048, 0.032, 0.05, '#b8c0ca', 0, -0.352, 0.165),
+  ];
+
+  riderGeoCache[key] = {
+    torso: merge(torsoBaseParts),
+    torsoTrim: merge(torsoTrimParts),
+    head: merge(headBaseParts),
+    headTrim: merge(headTrimParts),
+    visor: visorGeo,
+    visorMat: isCop ? copVisorMat : visorMat,
+    upperArm: merge(upperArmBaseParts),
+    upperArmTrim: merge(upperArmTrimParts),
+    foreArm: merge(foreArmBaseParts),
+    foreArmTrim: merge(foreArmTrimParts),
+    thigh: merge(thighParts),
+    shin: merge(shinParts),
   };
-  return riderGeo;
+  return riderGeoCache[key];
 }
 
 // ---------- weapons (grip centered at (0,0,0), extending +Z) ----------
@@ -400,9 +1058,9 @@ export class BikeModel {
     const actualStyle = cop ? 'cop' : style || 'sport';
     this.style = actualStyle;
     const bg = bikeGeos(actualStyle);
-    const rg = riderGeos();
+    const rg = riderGeos(cop);
     const sh = bikeShared();
-    const pm = paintMat(paint);
+    const pm = bikePaintMat(paint);
 
     this.root = new THREE.Group();
     this.root.rotation.order = 'YXZ';
@@ -410,31 +1068,50 @@ export class BikeModel {
     this.lean.rotation.order = 'YXZ';
     this.root.add(this.lean);
 
-    // static chassis + bodywork
-    this.lean.add(new THREE.Mesh(bg.frame, vcMat), new THREE.Mesh(bg.paint, pm));
+    // static chassis + sculpted clearcoat bodywork + chrome exhausts + curved windscreen
+    this.lean.add(new THREE.Mesh(bg.frame, bikeTrimMat), new THREE.Mesh(bg.paint, pm));
+    if (bg.chrome) this.lean.add(new THREE.Mesh(bg.chrome, chromeMat));
+    if (bg.screen) this.lean.add(new THREE.Mesh(bg.screen, bg.screenMat));
 
-    // steering fork + front wheel
+    // steering fork + front wheel (rounded tire + alloy spokes)
     this.fork = new THREE.Group();
     this.fork.position.set(0, 0, 0.54);
-    this.fork.add(new THREE.Mesh(bg.forkFrame, vcMat), new THREE.Mesh(bg.forkPaint, pm));
-    this.wheelF = new THREE.Mesh(bg.wFront, vcMat);
+    this.fork.add(
+      new THREE.Mesh(bg.forkFrame, bikeTrimMat),
+      new THREE.Mesh(bg.forkChrome, bg.forkMetalMat),
+      new THREE.Mesh(bg.forkPaint, pm),
+    );
+    this.wheelF = new THREE.Group();
     this.wheelF.position.set(0, 0.33, 0.2);
+    this.wheelF.add(new THREE.Mesh(bg.wFront.tire, tireMat), new THREE.Mesh(bg.wFront.metal, bg.wheelMetalMat));
     this.fork.add(this.wheelF);
 
-    // glowing headlight lens
-    const headLens = new THREE.Mesh(sh.headGeo, sh.headMat);
-    headLens.position.set(0, 0.9, 0.24);
-    this.fork.add(headLens);
+    // crisp glowing headlight lens (twin angled sport projectors vs classic round lamp)
+    if (bg.twinHead) {
+      const hL = new THREE.Mesh(sh.twinHeadGeo, sh.headMat);
+      const hR = new THREE.Mesh(sh.twinHeadGeo, sh.headMat);
+      hL.position.set(0.072, 0.895, 0.27);
+      hL.rotation.set(0.08, 0.18, -0.1);
+      hR.position.set(-0.072, 0.895, 0.27);
+      hR.rotation.set(0.08, -0.18, 0.1);
+      this.fork.add(hL, hR);
+    } else {
+      const headLens = new THREE.Mesh(sh.headGeo, sh.headMat);
+      headLens.position.set(0, 0.9, actualStyle === 'cop' ? 0.285 : 0.23);
+      this.fork.add(headLens);
+    }
     this.lean.add(this.fork);
 
-    // rear spinning wheel
-    this.wheelR = new THREE.Mesh(bg.wRear, vcMat);
+    // rear spinning wheel (centered at (0, 0.34, -0.7) for exact wheelie pitch math in view.js!)
+    this.wheelR = new THREE.Group();
     this.wheelR.position.set(0, 0.34, -0.7);
+    this.wheelR.add(new THREE.Mesh(bg.wRear.tire, tireMat), new THREE.Mesh(bg.wRear.metal, bg.wheelMetalMat));
     this.lean.add(this.wheelR);
 
-    // dynamic brake / taillight
+    // sleek flush-recessed brake / taillight bar
     this.tailMesh = new THREE.Mesh(sh.tailGeo, sh.tailDim);
-    this.tailMesh.position.set(0, actualStyle === 'cop' ? 0.84 : 0.88, -0.94);
+    this.tailMesh.position.set(0, actualStyle === 'cop' ? 0.84 : 0.865, -0.925);
+    this.tailMesh.rotation.x = 0.22;
     this.lean.add(this.tailMesh);
 
     // twin nitro exhaust flames (hidden unless burning nitro)
@@ -442,8 +1119,8 @@ export class BikeModel {
     this.nitroR = new THREE.Group();
     this.nitroL.add(new THREE.Mesh(sh.nitroGeo, sh.nitroMat), new THREE.Mesh(sh.nitroCoreGeo, sh.nitroCoreMat));
     this.nitroR.add(new THREE.Mesh(sh.nitroGeo, sh.nitroMat), new THREE.Mesh(sh.nitroCoreGeo, sh.nitroCoreMat));
-    this.nitroL.position.set(0.21, 0.48, -0.9);
-    this.nitroR.position.set(-0.21, 0.48, -0.9);
+    this.nitroL.position.set(0.21, 0.51, -0.82);
+    this.nitroR.position.set(-0.21, 0.51, -0.82);
     this.nitroL.visible = false;
     this.nitroR.visible = false;
     this.lean.add(this.nitroL, this.nitroR);
@@ -462,8 +1139,8 @@ export class BikeModel {
     if (cop) {
       this.lightR = new THREE.Mesh(sh.copBulbGeo, sh.copRedMat);
       this.lightB = new THREE.Mesh(sh.copBulbGeo, sh.copBlueMat);
-      this.lightR.position.set(0.11, 1.24, -0.82);
-      this.lightB.position.set(-0.11, 1.24, -0.82);
+      this.lightR.position.set(0.12, 1.24, -0.82);
+      this.lightB.position.set(-0.12, 1.24, -0.82);
       this.lean.add(this.lightR, this.lightB);
 
       this.copPool = new THREE.Mesh(sh.poolGeo, sh.copPoolRed);
@@ -474,18 +1151,23 @@ export class BikeModel {
       this.root.add(this.copPool);
     }
 
-    // articulated rider
-    const jm = paintMat(jacket);
+    // articulated sculpted rider / police officer (base meshes tinted by jacket/helmet; trim stays crisp & untinted!)
+    const jm = jacketMat(jacket);
+    const hm = helmetPaintMat(helmet);
     const rider = (this.rider = new THREE.Group());
     rider.rotation.order = 'YXZ';
     this.torso = new THREE.Group();
     this.torso.rotation.order = 'YXZ';
-    this.torso.add(new THREE.Mesh(rg.torso, jm));
+    this.torso.add(new THREE.Mesh(rg.torso, jm), new THREE.Mesh(rg.torsoTrim, riderTrimMat));
 
     this.head = new THREE.Group();
     this.head.rotation.order = 'YXZ';
     this.head.position.set(0, 0.56, 0.02);
-    this.head.add(new THREE.Mesh(rg.head, paintMat(helmet)));
+    this.head.add(
+      new THREE.Mesh(rg.head, hm),
+      new THREE.Mesh(rg.headTrim, riderTrimMat),
+      new THREE.Mesh(rg.visor, rg.visorMat),
+    );
     this.torso.add(this.head);
     rider.add(this.torso);
 
@@ -493,15 +1175,15 @@ export class BikeModel {
     this.armR = new THREE.Group();
     this.armL.position.set(0.26, 0.52, 0.02);
     this.armR.position.set(-0.26, 0.52, 0.02);
-    this.armL.add(new THREE.Mesh(rg.upperArm, jm));
-    this.armR.add(new THREE.Mesh(rg.upperArm, jm));
+    this.armL.add(new THREE.Mesh(rg.upperArm, jm), new THREE.Mesh(rg.upperArmTrim, riderTrimMat));
+    this.armR.add(new THREE.Mesh(rg.upperArm, jm), new THREE.Mesh(rg.upperArmTrim, riderTrimMat));
 
     this.foreL = new THREE.Group();
     this.foreR = new THREE.Group();
     this.foreL.position.set(0, 0, 0.27);
     this.foreR.position.set(0, 0, 0.27);
-    this.foreL.add(new THREE.Mesh(rg.foreArm, jm));
-    this.foreR.add(new THREE.Mesh(rg.foreArm, jm));
+    this.foreL.add(new THREE.Mesh(rg.foreArm, jm), new THREE.Mesh(rg.foreArmTrim, riderTrimMat));
+    this.foreR.add(new THREE.Mesh(rg.foreArm, jm), new THREE.Mesh(rg.foreArmTrim, riderTrimMat));
     this.armL.add(this.foreL);
     this.armR.add(this.foreR);
     this.torso.add(this.armL, this.armR);
@@ -510,15 +1192,15 @@ export class BikeModel {
     this.legR = new THREE.Group();
     this.legL.position.set(0.14, 0.02, 0);
     this.legR.position.set(-0.14, 0.02, 0);
-    this.legL.add(new THREE.Mesh(rg.thigh, vcMat));
-    this.legR.add(new THREE.Mesh(rg.thigh, vcMat));
+    this.legL.add(new THREE.Mesh(rg.thigh, riderSuitMat));
+    this.legR.add(new THREE.Mesh(rg.thigh, riderSuitMat));
 
     this.shinL = new THREE.Group();
     this.shinR = new THREE.Group();
     this.shinL.position.set(0, -0.34, 0);
     this.shinR.position.set(0, -0.34, 0);
-    this.shinL.add(new THREE.Mesh(rg.shin, vcMat));
-    this.shinR.add(new THREE.Mesh(rg.shin, vcMat));
+    this.shinL.add(new THREE.Mesh(rg.shin, riderSuitMat));
+    this.shinR.add(new THREE.Mesh(rg.shin, riderSuitMat));
     this.legL.add(this.shinL);
     this.legR.add(this.shinR);
     rider.add(this.legL, this.legR);
