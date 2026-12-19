@@ -94,8 +94,13 @@ export class Input {
     addEventListener('keydown', (e) => {
       if (e.repeat) return;
       if (e.key === 'Shift') this.breath = true;
+      if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
+        this.events.push('pause');
+        return;
+      }
       if (!this.enabled) {
         if (e.code === 'Space' || e.key === 'Enter') this.events.push('skip');
+        if (e.key === 'r' || e.key === 'R') this.events.push('restart');
         return;
       }
       if (e.code === 'Space') {
@@ -104,7 +109,6 @@ export class Input {
       }
       if (e.key === 'z' || e.key === 'Z' || e.key === 'q' || e.key === 'Q') this.events.push('zoom');
       if (e.key === 'r' || e.key === 'R') this.events.push('restart');
-      if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') this.events.push('pause');
     });
     addEventListener('keyup', (e) => {
       if (e.key === 'Shift') this.breath = false;

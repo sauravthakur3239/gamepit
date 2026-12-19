@@ -359,7 +359,7 @@ export const LEVELS = [
       container(12, -57, { len: 8 }),
       plate(22, -62, [0, 0], [12, -60], { w: 3.4, h: 4.2 }),
       // roof guard ducks behind a parapet
-      [-18, 0, -70, 10, 6, 8, 'dark'],
+      [-18, 0, -68.5, 10, 6, 11, 'dark'],
       [-18, 6, -66.3, 10, 2, 0.4, 'concrete'],
       plate(-15, -73, [0, 0], [-19, -68.5], { w: 3, h: 3.6, y: 6 }),
       // centre guard: no cover

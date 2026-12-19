@@ -60,6 +60,7 @@ function materials() {
   if (mats) return mats;
   const metalTex = metalTexture();
   const concTex = concreteTexture();
+  const winTex = windowsTexture();
   mats = {
     metal: new THREE.MeshStandardMaterial({
       map: metalTex,
@@ -74,12 +75,13 @@ function materials() {
     crate: new THREE.MeshStandardMaterial({ map: crateTexture(), roughness: 0.9 }),
     hazard: new THREE.MeshStandardMaterial({ map: hazardTexture(), roughness: 0.7 }),
     windows: new THREE.MeshStandardMaterial({
-      map: windowsTexture(),
+      map: winTex,
       emissive: '#ffffff',
-      emissiveMap: windowsTexture(),
+      emissiveMap: winTex,
       emissiveIntensity: 0.6,
       roughness: 1,
     }),
+    lampHead: new THREE.MeshBasicMaterial({ color: '#ffd9a0' }),
     edge: new THREE.LineBasicMaterial({ color: '#7fe6ff', transparent: true, opacity: 0.55 }),
     glass: new THREE.MeshStandardMaterial({
       color: '#a8dcff',
@@ -211,6 +213,7 @@ export function buildLevel(level, scene, { mobile }) {
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   ground.userData.mat = 'concrete';
+  ground.userData.dispose = true;
   root.add(ground);
   colliders.push(ground);
 
@@ -277,12 +280,11 @@ export function buildLevel(level, scene, { mobile }) {
 
   // lamps (night levels): emissive heads + a few real lights
   if (level.lamps) {
-    const headMat = new THREE.MeshBasicMaterial({ color: '#ffd9a0' });
     level.lamps.forEach(([x, y, z], i) => {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.15, y, 6), M.dark);
       pole.position.set(x, y / 2, z);
       pole.castShadow = true;
-      const head = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.25, 0.5), headMat);
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.25, 0.5), M.lampHead);
       head.position.set(x, y, z);
       head.raycast = () => {};
       root.add(pole, head);
@@ -316,8 +318,8 @@ export function buildLevel(level, scene, { mobile }) {
 
   root.updateMatrixWorld(true);
   const world = { root, colliders, robots, barrels, movers, sniperPos, theme, sun, dust: dust.points, clock: 0 };
-  world.update = (dt) => {
-    updateMovers(world, dt);
+  world.update = (dt, moveWorld = true) => {
+    if (moveWorld) updateMovers(world, dt);
     dust.update(dt);
   };
   return world;
@@ -440,6 +442,9 @@ export function disposeLevel(world, scene) {
   scene.remove(world.root);
   world.root.traverse((o) => {
     if (o.geometry) o.geometry.dispose();
-    if (o.userData.dispose) o.material.dispose();
+    if (o.userData.dispose && o.material) {
+      if (o.material.map) o.material.map.dispose();
+      o.material.dispose();
+    }
   });
 }

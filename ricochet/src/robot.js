@@ -138,6 +138,7 @@ export class Robot {
     this.patrol = def.patrol ? new THREE.Vector3(def.patrol[0], y, def.patrol[1]) : null;
     this.walkT = Math.random();
     this.walkDir = 1;
+    if (this.patrol) this.group.position.lerpVectors(this.base, this.patrol, this.walkT);
   }
 
   setAlert() {
@@ -167,20 +168,22 @@ export class Robot {
       }
     } else if (this.patrol) {
       const len = this.base.distanceTo(this.patrol);
-      const speed = (this.alert ? 2.6 : 1.1) * (this.def.speed || 1);
-      this.walkT += (this.walkDir * speed * dt) / len;
-      if (this.walkT > 1) {
-        this.walkT = 1;
-        this.walkDir = -1;
+      if (len > 1e-3) {
+        const speed = (this.alert ? 2.6 : 1.1) * (this.def.speed || 1);
+        this.walkT += (this.walkDir * speed * dt) / len;
+        if (this.walkT > 1) {
+          this.walkT = 1;
+          this.walkDir = -1;
+        }
+        if (this.walkT < 0) {
+          this.walkT = 0;
+          this.walkDir = 1;
+        }
+        this.group.position.lerpVectors(this.base, this.patrol, this.walkT);
+        const dir = this.walkDir > 0 ? this.patrol.clone().sub(this.base) : this.base.clone().sub(this.patrol);
+        this.turnTo(Math.atan2(dir.x, dir.z), dt);
+        moving = true;
       }
-      if (this.walkT < 0) {
-        this.walkT = 0;
-        this.walkDir = 1;
-      }
-      this.group.position.lerpVectors(this.base, this.patrol, this.walkT);
-      const dir = this.walkDir > 0 ? this.patrol.clone().sub(this.base) : this.base.clone().sub(this.patrol);
-      this.turnTo(Math.atan2(dir.x, dir.z), dt);
-      moving = true;
     }
     const step = time * (this.alert ? 9 : 5) + this.phase;
     const swing = moving ? Math.sin(step) * 0.5 : 0;

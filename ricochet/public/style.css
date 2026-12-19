@@ -201,6 +201,15 @@ body.cam #reticle,
 body.cam #scope {
   display: none !important;
 }
+#reticle.bank {
+  border-color: var(--cyan);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.45),
+    0 0 10px rgba(127, 230, 255, 0.45);
+}
+#reticle.bank i {
+  background: var(--cyan);
+}
 #reticle.onTarget {
   border-color: var(--red);
   transform: scale(0.8);
@@ -411,6 +420,14 @@ body.kick #scope svg {
 }
 #range.bounce {
   color: var(--cyan);
+}
+#range.lock {
+  color: var(--red);
+  text-shadow: 0 0 8px rgba(255, 59, 78, 0.45);
+}
+#range.blast {
+  color: #ffb347;
+  text-shadow: 0 0 8px rgba(255, 179, 71, 0.45);
 }
 .tr {
   position: absolute;

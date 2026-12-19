@@ -40,11 +40,24 @@ export function tracePath(origin, direction, colliders, robots, maxBounces = MAX
     ray.far = remaining;
     const hits = ray.intersectObjects(targets, false);
     let hit = null;
-    for (const h of hits) {
+    for (let i = 0; i < hits.length; i++) {
+      const h = hits[i];
       const r = h.object.userData.robot;
       if (r && (hitRobots.has(r) || !r.alive)) continue;
       if (passed.has(h.object) || h.object.userData.broken) continue;
       if (h.distance < 1e-4) continue;
+      // If the ray grazes the tiny chin/neck overlap between bodyBox and headBox, award the headshot.
+      if (r && h.object.userData.part === 'body') {
+        for (let j = i + 1; j < hits.length; j++) {
+          const h2 = hits[j];
+          if (h2.distance - h.distance > 0.15) break;
+          if (h2.object.userData.robot === r && h2.object.userData.part === 'head') {
+            hit = h2;
+            break;
+          }
+        }
+        if (hit) break;
+      }
       hit = h;
       break;
     }

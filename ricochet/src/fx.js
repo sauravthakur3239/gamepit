@@ -80,6 +80,28 @@ export class FX {
       this.fireballs.push({ m, t: 0, max: 0.7, size: 4 });
     }
     this.fbNext = 0;
+    // expanding shockwave rings on barrel explosions (visualises the blast radius)
+    this.waves = [];
+    const waveGeo = new THREE.RingGeometry(0.84, 1, 48);
+    waveGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < 6; i++) {
+      const m = new THREE.Mesh(
+        waveGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#ffd080',
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        }),
+      );
+      m.visible = false;
+      m.raycast = () => {};
+      scene.add(m);
+      this.waves.push({ m, t: 0, max: 0.55, size: 5 });
+    }
+    this.waveNext = 0;
     this.shardGeo = new THREE.BoxGeometry(0.35, 0.35, 0.02);
     this.shardMat = new THREE.MeshStandardMaterial({
       color: '#cdeeff',
@@ -260,7 +282,6 @@ export class FX {
       s.size = size;
       s.alpha = alpha;
       s.drag = drag;
-      s.m.rotation.set(Math.random() * 3, Math.random() * 3, 0);
     }
   }
 
@@ -354,6 +375,12 @@ export class FX {
     f.t = 0;
     f.size = size;
     f.m.rotation.set(Math.random() * 3, Math.random() * 3, 0);
+    const w = this.waves[this.waveNext];
+    this.waveNext = (this.waveNext + 1) % this.waves.length;
+    w.m.position.set(pos.x, Math.max(0.08, pos.y - 0.45), pos.z);
+    w.m.visible = true;
+    w.t = 0;
+    w.size = size * 1.15;
   }
 
   // Break a glass pane into flying shards.
@@ -555,6 +582,18 @@ export class FX {
       f.m.material.color.setHSL(0.08 - k * 0.06, 1, 0.42 - k * 0.2);
     }
 
+    for (const w of this.waves) {
+      if (!w.m.visible) continue;
+      w.t += dt;
+      const k = w.t / w.max;
+      if (k >= 1) {
+        w.m.visible = false;
+        continue;
+      }
+      w.m.scale.setScalar(0.4 + w.size * (1 - (1 - k) ** 2));
+      w.m.material.opacity = 0.65 * (1 - k);
+    }
+
     for (const r of this.rings) {
       if (!r.m.visible) continue;
       r.t += dt;
@@ -568,11 +607,9 @@ export class FX {
     }
     if (this.muzzleT > 0) {
       this.muzzleT -= dt;
-      for (const sp of this.muzzleSprites) {
-        sp.visible = this.muzzleT > 0;
-        sp.material.opacity = Math.max(0, this.muzzleT / 0.07);
-        sp.material.rotation = Math.random() * 6;
-      }
+      this.muzzleMat.opacity = Math.max(0, this.muzzleT / 0.07);
+      this.muzzleMat.rotation = Math.random() * 6;
+      for (const sp of this.muzzleSprites) sp.visible = this.muzzleT > 0;
     }
 
     if (this.flashT > 0) {
@@ -600,8 +637,15 @@ export class FX {
   }
 
   clear() {
-    for (const d of this.debris) this.scene.remove(d.mesh);
+    const shared = new Set([this.shardGeo, this.chunkGeo, this.chipGeo]);
+    const toDispose = new Set();
+    for (const d of this.debris) {
+      this.scene.remove(d.mesh);
+      if (d.mesh.geometry && !shared.has(d.mesh.geometry)) toDispose.add(d.mesh.geometry);
+    }
+    for (const g of toDispose) g.dispose();
     for (const f of this.fireballs) f.m.visible = false;
+    for (const w of this.waves) w.m.visible = false;
     this.debris.length = 0;
     this.sLife.fill(0);
     for (let i = 0; i < MAX_SPARKS; i++) this.sPos[i * 3 + 1] = -9999;

@@ -25,21 +25,23 @@ export function unlockAudio() {
     const d = noiseBuf.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
   }
-  if (ctx.state === 'suspended') ctx.resume();
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
 }
 
 export function audioStream() {
   return recordDest ? recordDest.stream : null;
 }
 
-let volume = Number(localStorage.getItem('ricochet.volume') ?? 0.8);
+const storedVol = localStorage.getItem('ricochet.volume');
+const parsedVol = storedVol !== null && storedVol !== '' ? Number(storedVol) : 0.8;
+let volume = Number.isFinite(parsedVol) ? Math.min(1, Math.max(0, parsedVol)) : 0.8;
 export function getVolume() {
   return volume;
 }
 export function setVolume(v) {
-  volume = v;
-  localStorage.setItem('ricochet.volume', String(v));
-  if (master) master.gain.value = muted ? 0 : v;
+  volume = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.8;
+  localStorage.setItem('ricochet.volume', String(volume));
+  if (master) master.gain.value = muted ? 0 : volume;
 }
 
 export function isMuted() {
@@ -122,20 +124,27 @@ export const sfx = {
     noise(t, 0.05, { type: 'bandpass', freq: 2500, q: 4, peak: 0.25 });
     noise(t + 0.18, 0.06, { type: 'bandpass', freq: 1800, q: 4, peak: 0.25 });
   },
-  ricochet(rate = 1) {
+  ricochet(rate = 1, bounceIdx = 0) {
     if (!ready()) return;
     const t = ctx.currentTime,
       s = 1 / rate;
-    noise(t, 0.04 * s, { type: 'highpass', freq: 3000 * rate, peak: 0.5 });
-    const f = (2200 + Math.random() * 1200) * rate;
-    tone(t, 0.45 * s, { type: 'triangle', freq: f, freqEnd: f * 0.35, peak: 0.25 });
-    tone(t, 0.3 * s, { type: 'sine', freq: f * 1.5, freqEnd: f * 0.6, peak: 0.08 });
+    // Consecutive bounces in one shot climb in pitch so multi-banks sing.
+    const rise = 1 + Math.min(bounceIdx, 3) * 0.16;
+    noise(t, 0.04 * s, { type: 'highpass', freq: 3000 * rate * rise, peak: 0.5 });
+    const f = (2200 + Math.random() * 500) * rate * rise;
+    tone(t, 0.45 * s, { type: 'triangle', freq: f, freqEnd: f * 0.35, peak: 0.26 });
+    tone(t, 0.32 * s, { type: 'sine', freq: f * 1.5, freqEnd: f * 0.65, peak: 0.1 });
   },
   thud(rate = 1) {
     if (!ready()) return;
     const t = ctx.currentTime,
       s = 1 / rate;
     noise(t, 0.12 * s, { type: 'bandpass', freq: 700 * rate, q: 1.2, peak: 0.45 });
+  },
+  dryFire() {
+    if (!ready()) return;
+    const t = ctx.currentTime;
+    noise(t, 0.025, { type: 'bandpass', freq: 3200, q: 5, peak: 0.14 });
   },
   robotHit(rate = 1, head = false) {
     if (!ready()) return;
@@ -147,7 +156,12 @@ export const sfx = {
       [1760, 0.08],
       [2410, 0.05],
     ]) {
-      tone(t, (0.6 + Math.random() * 0.4) * s, { type: 'sine', freq: f * rate * (head ? 1.2 : 1), peak: p });
+      tone(t, (0.6 + Math.random() * 0.4) * s, { type: 'sine', freq: f * rate * (head ? 1.25 : 1), peak: p });
+    }
+    if (head) {
+      // Crisp helmet-ping harmonic so headshots feel unmistakable.
+      tone(t, 0.55 * s, { type: 'triangle', freq: 2960 * rate, freqEnd: 2640 * rate, peak: 0.18 });
+      tone(t + 0.025 * s, 0.42 * s, { type: 'sine', freq: 3950 * rate, peak: 0.09 });
     }
     noise(t, 0.5 * s, { freq: 2500 * rate, freqEnd: 200, peak: 0.6 });
     tone(t, 0.7 * s, { freq: 90 * rate, freqEnd: 30, peak: 0.7 });

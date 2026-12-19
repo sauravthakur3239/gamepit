@@ -42,7 +42,17 @@ export class ClipRecorder {
     this.rec = null;
     return new Promise((resolve) => {
       rec.onstop = () => {
+        if (!this.chunks.length) {
+          this.last = null;
+          resolve(null);
+          return;
+        }
         const blob = new Blob(this.chunks, { type: this.type.split(';')[0] });
+        if (blob.size === 0) {
+          this.last = null;
+          resolve(null);
+          return;
+        }
         this.last = { blob, ext: this.type.includes('mp4') ? 'mp4' : 'webm' };
         resolve(this.last);
       };

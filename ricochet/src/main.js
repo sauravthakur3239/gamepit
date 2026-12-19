@@ -58,11 +58,17 @@ function resize() {
 addEventListener('resize', resize);
 resize();
 
+function readJSON(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 // ---------- settings & graphics quality ----------
-const settings = Object.assign(
-  { aim: 1, tilt: 1, invert: false, quality: 'auto' },
-  JSON.parse(localStorage.getItem('ricochet.settings') || '{}'),
-);
+const settings = Object.assign({ aim: 1, tilt: 1, invert: false, quality: 'auto' }, readJSON('ricochet.settings', {}));
 function saveSettings() {
   localStorage.setItem('ricochet.settings', JSON.stringify(settings));
 }
@@ -108,7 +114,7 @@ function watchFps(elapsed) {
   }
 }
 
-// ---------- aim preview (where the bullet goes, and its first bounce) ----------
+// ---------- aim preview (where the bullet goes, up to two bounces, and barrel blast radius) ----------
 function ringMesh(color) {
   const m = new THREE.Mesh(
     new THREE.RingGeometry(0.7, 1, 28),
@@ -119,32 +125,60 @@ function ringMesh(color) {
   scene.add(m);
   return m;
 }
-const preview = {
-  ring1: ringMesh('#7fe6ff'),
-  ring2: ringMesh('#7fe6ff'),
-  line: new THREE.Line(
+function previewLine(opacity = 0.85) {
+  const l = new THREE.Line(
     new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]),
     new THREE.LineDashedMaterial({
       color: '#7fe6ff',
       dashSize: 0.7,
       gapSize: 0.45,
       transparent: true,
-      opacity: 0.85,
+      opacity,
       depthTest: false,
     }),
-  ),
+  );
+  l.renderOrder = 20;
+  l.frustumCulled = false;
+  l.raycast = () => {};
+  scene.add(l);
+  return l;
+}
+const blastRingGeo = new THREE.RingGeometry(BLAST_RADIUS - 0.14, BLAST_RADIUS, 64);
+blastRingGeo.rotateX(-Math.PI / 2);
+const blastRing = new THREE.Mesh(
+  blastRingGeo,
+  new THREE.MeshBasicMaterial({
+    color: '#ffb347',
+    transparent: true,
+    opacity: 0.55,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  }),
+);
+blastRing.visible = false;
+blastRing.renderOrder = 14;
+blastRing.raycast = () => {};
+scene.add(blastRing);
+const preview = {
+  ring1: ringMesh('#7fe6ff'),
+  ring2: ringMesh('#7fe6ff'),
+  ring3: ringMesh('#7fe6ff'),
+  line: previewLine(0.9),
+  line2: previewLine(0.6),
+  blast: blastRing,
 };
-preview.line.renderOrder = 20;
-preview.line.frustumCulled = false;
-scene.add(preview.line);
+const previewHidden = [preview.ring1, preview.ring2, preview.ring3, preview.line, preview.line2, preview.blast];
+function hidePreview() {
+  for (const o of previewHidden) o.visible = false;
+}
 
 // red markers above robots so hidden ones can still be found
-const markerTex = (() => {
+function makeArrowTex(fill, stroke) {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
   const g = c.getContext('2d');
-  g.fillStyle = '#ff3b4e';
-  g.strokeStyle = '#2a0006';
+  g.fillStyle = fill;
+  g.strokeStyle = stroke;
   g.lineWidth = 5;
   g.beginPath();
   g.moveTo(10, 14);
@@ -154,7 +188,9 @@ const markerTex = (() => {
   g.stroke();
   g.fill();
   return new THREE.CanvasTexture(c);
-})();
+}
+const markerTex = makeArrowTex('#ff3b4e', '#2a0006');
+const blastMarkerTex = makeArrowTex('#ffb347', '#2b1400');
 function makeMarker() {
   const s = new THREE.Sprite(
     new THREE.SpriteMaterial({ map: markerTex, depthTest: false, transparent: true, sizeAttenuation: false }),
@@ -169,7 +205,7 @@ function makeMarker() {
 const pmrem = new THREE.PMREMGenerator(renderer);
 let envRT = null;
 function captureEnv(level) {
-  const hidden = [preview.ring1, preview.ring2, preview.line, fx.bullet, G.world.dust].filter((o) => o.visible);
+  const hidden = [...previewHidden, fx.bullet, G.world.dust].filter((o) => o.visible);
   for (const o of hidden) o.visible = false;
   const c = level.center || [0, 0, -50];
   const rt = pmrem.fromScene(scene, 0.02, 0.1, 1200, { position: new THREE.Vector3(c[0], c[1] + 2.5, c[2]) });
@@ -181,7 +217,7 @@ function captureEnv(level) {
 }
 
 // ---------- game state ----------
-const progress = JSON.parse(localStorage.getItem('ricochet.progress') || '{}');
+const progress = readJSON('ricochet.progress', {});
 const G = {
   state: 'title',
   levelIndex: 0,
@@ -204,6 +240,7 @@ const G = {
   cam: null,
   markers: [],
   lastClip: false,
+  blastRobots: new Set(),
   gameTime: 0, // advances slower during bullet cam
   pending: [], // [{ t, fn }] things scheduled in game time (chain explosions)
   shake: 0,
@@ -231,7 +268,12 @@ function startLevel(i) {
     disposeLevel(G.world, scene);
   }
   fx.clear();
-  for (const m of G.markers) scene.remove(m);
+  for (const m of G.markers) {
+    scene.remove(m);
+    m.material.dispose();
+  }
+  clearResultTimers();
+  document.body.classList.remove('cam');
   G.levelIndex = i;
   G.level = LEVELS[i];
   G.world = buildLevel(G.level, scene, { mobile });
@@ -251,6 +293,7 @@ function startLevel(i) {
   G.breath = 1;
   G.winded = false;
   G.lastClip = false;
+  G.blastRobots.clear();
   G.pending = [];
   G.gameTime = 0;
   G.shake = 0;
@@ -381,8 +424,11 @@ function aimDirection(out) {
 }
 
 function fire() {
-  if (G.state !== 'aim' || G.cooldown > 0 || G.shot) return;
-  if (G.bullets <= 0) return;
+  if (G.state !== 'aim' || G.shot) return;
+  if (G.cooldown > 0 || G.bullets <= 0) {
+    sfx.dryFire();
+    return;
+  }
   G.bullets--;
   G.shots++;
   G.cooldown = COOLDOWN;
@@ -506,8 +552,10 @@ function runEvents(shot, s, rate) {
         drag: 2,
       });
       fx.mark(e.object, e.point, e.normal, e.dir, 'scrape');
+      shot.bounces = (shot.bounces || 0) + 1;
+      fx.pushTrail(e.point); // keep tracer crisp at the steel reflection vertex
       if (shot === G.shot) fx.ricochet();
-      sfx.ricochet(rate);
+      sfx.ricochet(rate, shot.bounces - 1);
       alertNear(e.point, 6);
     } else if (e.type === 'robot') {
       e.robot.destroy(e.part, e.dir, e.point, fx, scene);
@@ -620,7 +668,7 @@ function startBulletCam(path, predicted) {
   input.enabled = false;
   document.body.classList.remove('scoped');
   document.body.classList.add('cam');
-  preview.ring1.visible = preview.ring2.visible = preview.line.visible = false;
+  hidePreview();
   // the moments to slow down for: robot hits and the barrel the bullet sets off
   const hits = path.events.filter((e) => e.type === 'robot' || e.type === 'barrel');
   const last = hits[hits.length - 1];
@@ -703,7 +751,9 @@ function updateCam(dt) {
     // chase camera: behind and slightly above the bullet, swinging round at bounces
     c.camDir.lerp(bulletDir, 1 - Math.exp(-dt * 7)).normalize();
     c.roll += dt * 0.5;
-    const side = new THREE.Vector3().crossVectors(c.camDir, up).normalize();
+    const side = new THREE.Vector3().crossVectors(c.camDir, up);
+    if (side.lengthSq() < 1e-4) side.set(1, 0, 0);
+    else side.normalize();
     // three-quarter view from behind and to the side, so the bullet's profile shows
     camera.position
       .copy(bulletPos)
@@ -735,7 +785,10 @@ function updateCam(dt) {
         ts0: c.finale ? 0.025 : 0.05,
         ts1: c.finale ? 0.3 : 0.45,
       };
-      if (c.finale) $('camInfo').textContent = 'FINAL KILL';
+      if (c.finale) {
+        const cur = $('camInfo').textContent;
+        $('camInfo').textContent = cur === 'HEADSHOT' || cur === 'BOOM' ? `${cur} · FINAL KILL` : 'FINAL KILL';
+      }
       c.phase = 'orbit';
     }
   } else {
@@ -784,6 +837,7 @@ function skipCam() {
 
 function endBulletCam() {
   const shot = G.shot;
+  const world = G.world;
   // run anything left on the path (e.g. the bullet's final impact) and any chain reaction still going
   runEvents(shot, Infinity, 1);
   runPending(true);
@@ -794,6 +848,7 @@ function endBulletCam() {
   show('camOverlay', false);
   document.body.classList.remove('cam');
   clips.stop().then((c) => {
+    if (G.world !== world) return;
     G.lastClip = !!c;
     updateHud();
   });
@@ -809,6 +864,7 @@ function endBulletCam() {
 function levelResult(won) {
   if (G.state === 'result') return;
   G.state = 'result';
+  clearTimeout(popup.t);
   input.enabled = false;
   input.exitLock();
   document.body.classList.remove('scoped');
@@ -849,10 +905,15 @@ function levelResult(won) {
 }
 
 // Win screen: each earned star lands with a tick, then the score counts up.
-function countResult(score, stars) {
-  const el = $('resScore');
+const resultStarTimers = [];
+function clearResultTimers() {
   clearTimeout(countResult.t);
   cancelAnimationFrame(countResult.raf);
+  while (resultStarTimers.length) clearTimeout(resultStarTimers.pop());
+}
+function countResult(score, stars) {
+  const el = $('resScore');
+  clearResultTimers();
   if (score == null) {
     el.textContent = '';
     return;
@@ -862,7 +923,8 @@ function countResult(score, stars) {
     return;
   }
   el.textContent = '0';
-  for (let i = 0; i < stars; i++) setTimeout(() => G.state === 'result' && sfx.click(), 600 + i * 280);
+  for (let i = 0; i < stars; i++)
+    resultStarTimers.push(setTimeout(() => G.state === 'result' && sfx.click(), 600 + i * 280));
   countResult.t = setTimeout(
     () => {
       const t0 = performance.now();
@@ -943,7 +1005,21 @@ function tick(realDt) {
       else if (e === 'zoomOut') setZoom(Math.max(0, G.zoomIdx - 1));
       else if (e === 'restart') startLevel(G.levelIndex);
       else if (e === 'unlocked' || e === 'pause') pause();
-    } else if (G.state === 'cam' && e === 'skip') skipCam();
+    } else if (G.state === 'cam' && e === 'skip') {
+      skipCam();
+    } else if (G.state === 'paused' && e === 'pause') {
+      if (!$('settings').classList.contains('hidden')) {
+        sfx.click();
+        show('settings', false);
+        setScreen(settingsFrom);
+      } else {
+        sfx.click();
+        resume();
+      }
+    } else if (G.state === 'result' && e === 'restart') {
+      sfx.click();
+      startLevel(G.levelIndex);
+    }
   }
 
   let dt = realDt;
@@ -956,8 +1032,11 @@ function tick(realDt) {
     G.time += realDt;
     G.gameTime += dt;
     runPending();
-    G.world.update(dt);
-    for (const r of G.world.robots) r.update(dt, G.time);
+    // Freeze moving plates and living robot positions during the bullet-cam fly phase
+    // so the bullet visually strikes the exact point pre-traced by ballistics.js.
+    const freezeWorld = G.state === 'cam' && G.cam && G.cam.phase === 'fly';
+    G.world.update(dt, !freezeWorld);
+    if (!freezeWorld) for (const r of G.world.robots) r.update(dt, G.time);
     fx.update(dt);
   } else if (G.state !== 'paused') {
     G.time += realDt;
@@ -1038,58 +1117,137 @@ function updateAim(dt, inp) {
 
 function updatePreview(fov) {
   const P = preview;
+  G.blastRobots.clear();
   if (G.state !== 'aim' || G.shot) {
-    P.ring1.visible = P.ring2.visible = P.line.visible = false;
+    hidePreview();
     return;
   }
   camera.updateMatrixWorld();
   const dir = aimDirection(tmpD);
-  const path = tracePath(camera.position, dir, G.world.colliders, G.world.robots, 1);
+  const path = tracePath(camera.position, dir, G.world.colliders, G.world.robots, 2);
   const ev = path.events.filter((e) => e.type !== 'glass'); // glass is see-through
   const first = ev[0];
   const tanH = Math.tan((fov * Math.PI) / 360);
+  const colorFor = (e) =>
+    e.type === 'robot' ? '#ff3b4e' : e.type === 'barrel' ? '#ffb347' : e.type === 'bounce' ? '#7fe6ff' : '#e9e2d6';
   const place = (ring, e) => {
     ring.visible = true;
     ring.position.copy(e.point);
     if (e.normal) ring.lookAt(tmpV.copy(e.point).add(e.normal));
     else ring.lookAt(camera.position);
     ring.scale.setScalar(camera.position.distanceTo(e.point) * tanH * 0.035);
-    ring.material.color.set(
-      e.type === 'robot' ? '#ff3b4e' : e.type === 'barrel' ? '#ffb347' : e.type === 'bounce' ? '#7fe6ff' : '#e9e2d6',
-    );
+    ring.material.color.set(colorFor(e));
   };
-  G.onTarget = !!first && first.type === 'robot';
-  $('reticle').classList.toggle('onTarget', !!first && (first.type === 'robot' || first.type === 'barrel'));
-  const dist = first ? Math.round(first.s) : null;
-  $('range').textContent = dist ? `${dist} m` : '';
-  $('range').classList.toggle('bounce', !!first && first.type === 'bounce');
+  const setSeg = (line, a, b, col) => {
+    line.geometry.setFromPoints([a, b]);
+    line.computeLineDistances();
+    line.material.color.set(col);
+    line.visible = true;
+  };
+
+  // Detect lock across direct or banked legs (up to 2 bounces).
+  const targetEv = ev.find((e) => e.type === 'robot' || e.type === 'barrel') || null;
+  const barrelEv = targetEv && targetEv.type === 'barrel' ? targetEv : null;
+  if (barrelEv) {
+    const queue = [barrelEv.barrel];
+    const seen = new Set();
+    while (queue.length) {
+      const b = queue.shift();
+      if (seen.has(b)) continue;
+      seen.add(b);
+      for (const r of G.world.robots)
+        if (r.alive && robotCenter(r).distanceTo(b.pos) < BLAST_RADIUS) G.blastRobots.add(r);
+      for (const o of G.world.barrels)
+        if (o.alive && !seen.has(o) && o.pos.distanceTo(b.pos) < CHAIN_RADIUS) queue.push(o);
+    }
+    P.blast.position.set(barrelEv.barrel.pos.x, Math.max(0.06, barrelEv.barrel.pos.y - 0.5), barrelEv.barrel.pos.z);
+    P.blast.visible = true;
+  } else {
+    P.blast.visible = false;
+  }
+
+  const isRobotHit = (targetEv && targetEv.type === 'robot') || G.blastRobots.size > 0;
+  const isBounce = !!first && first.type === 'bounce';
+  const onTarget = !!targetEv;
+  G.onTarget = isRobotHit;
+  const ret = $('reticle');
+  ret.classList.toggle('onTarget', onTarget);
+  ret.classList.toggle('bank', isBounce && !onTarget);
+
+  const rangeEl = $('range');
+  rangeEl.classList.toggle('bounce', isBounce && !onTarget);
+  rangeEl.classList.toggle('lock', isRobotHit);
+  rangeEl.classList.toggle('blast', !!barrelEv && !isRobotHit);
+
   if (!first || first.type === 'end') {
-    P.ring1.visible = P.ring2.visible = P.line.visible = false;
+    hidePreview();
+    rangeEl.textContent = '';
     return;
   }
+  const dist = Math.round(first.s);
+  const hitShield = first.type === 'bounce' && first.object && first.object.userData.shieldOf;
   place(P.ring1, first);
+
   if (first.type === 'bounce') {
     const second = ev[1];
-    const end = second ? second.point : first.point;
-    P.line.geometry.setFromPoints([first.point, end]);
-    P.line.computeLineDistances();
-    P.line.visible = true;
-    if (second && second.type !== 'end') place(P.ring2, second);
-    else P.ring2.visible = false;
-    $('range').textContent = `${dist} m · BOUNCE`;
+    const third = second && second.type === 'bounce' ? ev[2] : null;
+    const endCol = second ? colorFor(second) : '#7fe6ff';
+    if (second) {
+      setSeg(P.line, first.point, second.point, second.type === 'bounce' ? '#7fe6ff' : endCol);
+      if (second.type !== 'end') place(P.ring2, second);
+      else P.ring2.visible = false;
+    } else {
+      P.line.visible = false;
+      P.ring2.visible = false;
+    }
+    if (third) {
+      setSeg(P.line2, second.point, third.point, colorFor(third));
+      if (third.type !== 'end') place(P.ring3, third);
+      else P.ring3.visible = false;
+    } else {
+      P.line2.visible = false;
+      P.ring3.visible = false;
+    }
+    const targetDist = targetEv ? Math.round(targetEv.s) : dist;
+    const blastCount = G.blastRobots.size;
+    const blastTag = blastCount ? `BLAST ×${blastCount}` : 'BLAST';
+    if (third && third.type === 'robot') rangeEl.textContent = `${targetDist} m · 2× BANK LOCK`;
+    else if (third && third.type === 'barrel') rangeEl.textContent = `${targetDist} m · 2× ${blastTag}`;
+    else if (second && second.type === 'robot') rangeEl.textContent = `${targetDist} m · BANK LOCK`;
+    else if (second && second.type === 'barrel') rangeEl.textContent = `${targetDist} m · BANK ${blastTag}`;
+    else if (hitShield) rangeEl.textContent = `${dist} m · SHIELD`;
+    else if (second && second.type === 'bounce') rangeEl.textContent = `${dist} m · 2× BOUNCE`;
+    else rangeEl.textContent = `${dist} m · BOUNCE`;
   } else {
-    P.line.visible = false;
-    P.ring2.visible = false;
+    P.line.visible = P.line2.visible = P.ring2.visible = P.ring3.visible = false;
+    if (first.type === 'barrel') {
+      rangeEl.textContent = G.blastRobots.size ? `${dist} m · BLAST ×${G.blastRobots.size}` : `${dist} m · BLAST`;
+    } else if (first.type === 'robot') rangeEl.textContent = `${dist} m · ${first.part === 'head' ? 'HEAD' : 'LOCK'}`;
+    else rangeEl.textContent = `${dist} m`;
   }
 }
 
 function updateMarkers() {
   const scoped = ZOOMS[G.zoomIdx] > 1;
+  const pulse = 1 + Math.sin(performance.now() * 0.012) * 0.14;
   for (const r of G.world.robots) {
     if (!r.marker) continue;
     r.marker.visible = r.alive && G.state === 'aim';
-    r.marker.position.copy(r.group.position).add(tmpV.set(0, 2.5, 0));
-    r.marker.material.opacity = scoped ? 0.35 : 0.9;
+    r.marker.position.copy(r.group.position).add(tmpV.set(0, 2.5 - r.crouch * 0.5, 0));
+    const blasted = G.blastRobots.has(r);
+    const wantTex = blasted ? blastMarkerTex : markerTex;
+    if (r.marker.material.map !== wantTex) {
+      r.marker.material.map = wantTex;
+      r.marker.material.needsUpdate = true;
+    }
+    if (blasted) {
+      r.marker.material.opacity = 1;
+      r.marker.scale.set(0.036 * pulse, 0.036 * pulse, 1);
+    } else {
+      r.marker.material.opacity = scoped ? (r.alert ? 0.65 : 0.35) : r.alert ? 1 : 0.9;
+      const s = r.alert ? 0.031 * pulse : 0.028;
+      r.marker.scale.set(s, s, 1);
+    }
   }
 }
 
@@ -1215,6 +1373,7 @@ $('playBtn').onclick = enterGame;
 $('levelsBack').onclick = () => {
   sfx.click();
   setScreen('title');
+  startTitleSpin();
 };
 $('retryBtn').onclick = () => {
   sfx.click();
@@ -1226,8 +1385,11 @@ $('nextBtn').onclick = () => {
 };
 $('resLevels').onclick = () => {
   sfx.click();
+  clearResultTimers();
   renderLevels();
   setScreen('levels');
+  G.state = 'menu';
+  startTitleSpin();
 };
 $('resumeBtn').onclick = () => {
   sfx.click();
@@ -1242,6 +1404,7 @@ $('pLevels').onclick = () => {
   renderLevels();
   setScreen('levels');
   G.state = 'menu';
+  startTitleSpin();
 };
 $('saveClipBtn').onclick = () => clips.save();
 $('saveClipHud').onclick = (e) => {
@@ -1302,6 +1465,7 @@ syncSound();
 $('controlsHint').textContent = input.touch
   ? 'Move your phone to aim · hold the screen to steady · let go to fire'
   : 'Mouse to aim · click to fire · right-click or Z to zoom · hold Shift to steady';
+$('camSkip').textContent = input.touch ? 'Tap to skip' : 'Space or click to skip';
 
 // settings screen
 let settingsFrom = 'title';
@@ -1388,13 +1552,23 @@ applyQuality();
 captureEnv(LEVELS[0]);
 camera.position.set(...LEVELS[0].sniper.pos);
 G.view.pitch = -0.12;
-const titleSpin = () => {
-  if (G.state !== 'title' && G.state !== 'menu') return;
+let spinning = false;
+function titleSpin() {
+  if (G.state !== 'title' && G.state !== 'menu') {
+    spinning = false;
+    return;
+  }
   camera.rotation.set(-0.12, Math.sin(performance.now() / 6000) * 0.35, 0);
   requestAnimationFrame(titleSpin);
-};
+}
+function startTitleSpin() {
+  if (G.state !== 'title' && G.state !== 'menu') G.state = 'title';
+  if (spinning) return;
+  spinning = true;
+  requestAnimationFrame(titleSpin);
+}
 G.state = 'title';
-titleSpin();
+startTitleSpin();
 setScreen('title');
 requestAnimationFrame(frame);
 
