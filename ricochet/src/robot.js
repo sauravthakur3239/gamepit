@@ -299,8 +299,14 @@ function geos() {
   const helmetCrest = share(new THREE.TorusGeometry(0.168, 0.012, 6, 16, Math.PI * 0.52));
   helmetCrest.rotateY(-Math.PI / 2);
   helmetCrest.rotateX(-Math.PI * 0.24);
-  const pauldronRim = share(new THREE.TorusGeometry(0.106, 0.01, 6, 18, Math.PI * 2));
+  const PAULDRON_R = 0.11;
+  const PAULDRON_PHI = Math.PI * 0.56;
+  const PAULDRON_RIM_R = PAULDRON_R * Math.sin(PAULDRON_PHI);
+  const PAULDRON_RIM_Y = PAULDRON_R * Math.cos(PAULDRON_PHI);
+  const pauldronRim = share(new THREE.TorusGeometry(PAULDRON_RIM_R, 0.011, 8, 22));
   pauldronRim.rotateX(Math.PI / 2);
+  const pauldronCap = share(new THREE.CircleGeometry(PAULDRON_RIM_R, 18));
+  pauldronCap.rotateX(Math.PI / 2);
 
   G = {
     torsoCore,
@@ -343,8 +349,8 @@ function geos() {
     packStrap: share(new THREE.BoxGeometry(0.028, 0.3, 0.018)),
     packAnt: share(new THREE.CylinderGeometry(0.006, 0.009, 0.26, 6)),
     packLed: share(new THREE.BoxGeometry(0.022, 0.022, 0.016)),
-    collar: share(new THREE.CylinderGeometry(0.122, 0.15, 0.072, 14)),
-    neckTube: share(new THREE.CylinderGeometry(0.088, 0.106, 0.22, 14)),
+    collar: share(new THREE.CylinderGeometry(0.126, 0.165, 0.095, 16)),
+    neckTube: share(new THREE.CylinderGeometry(0.094, 0.116, 0.14, 14)),
     cranium: share(new THREE.SphereGeometry(0.142, 18, 12)),
     helmetShell,
     helmetRim: share(new THREE.TorusGeometry(0.155, 0.011, 6, 22, Math.PI * 1.48)),
@@ -364,9 +370,11 @@ function geos() {
     antTip: share(new THREE.SphereGeometry(0.013, 8, 8)),
 
     // Shoulders, arms & hands (aligned along -Y from shoulder/elbow pivot for exact 2-bone IK)
-    shoulderJoint: share(new THREE.SphereGeometry(0.078, 12, 10)),
-    pauldron: share(new THREE.SphereGeometry(0.11, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.56)),
+    shoulderJoint: share(new THREE.SphereGeometry(0.082, 12, 10)),
+    pauldron: share(new THREE.SphereGeometry(PAULDRON_R, 18, 10, 0, Math.PI * 2, 0, PAULDRON_PHI)),
+    pauldronCap,
     pauldronRim,
+    pauldronRimY: PAULDRON_RIM_Y,
     upperArm: share(new THREE.CylinderGeometry(0.064, 0.054, UPPER_LEN, 12)),
     bicepPlate: share(new THREE.BoxGeometry(0.038, 0.125, 0.088)),
     elbowJoint: share(new THREE.SphereGeometry(0.058, 12, 10)),
@@ -626,8 +634,20 @@ export class Robot {
     this.packBeacon = part(g.packLed, m.visor, 0.09, 0.52, -0.285, 'body', false);
     torsoBody.add(this.packBeacon);
 
-    // Armored collar / gorget seated firmly around the neck base
-    torsoBody.add(part(g.collar, m.polymerLight, 0, 0.725, 0.0, 'body'));
+    // Armored collar / gorget seated firmly around the lower neck/chin
+    torsoBody.add(part(g.collar, m.polymerLight, 0, 0.745, 0.0, 'body'));
+
+    // Pauldrons mounted on the torso (never flipped by 2-bone arm IK) with closed underside & flush rim
+    for (const side of [-1, 1]) {
+      const pGroup = new THREE.Group();
+      pGroup.position.set(side * 0.256, 0.625, 0.0);
+      pGroup.rotation.z = -side * 0.52;
+      pGroup.scale.set(0.98, 1.0, 1.08);
+      pGroup.add(part(g.pauldron, m.polymer, 0, 0, 0, 'body'));
+      pGroup.add(part(g.pauldronCap, m.gunDark, 0, g.pauldronRimY, 0, 'body', false));
+      pGroup.add(part(g.pauldronRim, m.accent, 0, g.pauldronRimY, 0, 'body', false));
+      torsoBody.add(pGroup);
+    }
 
     // ---------- shoulders, articulated arms & detailed rifle (locked with 2-bone IK) ----------
     this.armL = new THREE.Group();
@@ -641,14 +661,6 @@ export class Robot {
 
     const buildArm = (armGroup, forearmGroup, side) => {
       armGroup.add(part(g.shoulderJoint, m.fabric, 0, 0, 0, 'body', false));
-      // Sculpted shoulder pauldron shell with flush curved orange rim inside a shared pivot
-      const pGroup = new THREE.Group();
-      pGroup.position.set(side * 0.022, 0.015, 0);
-      pGroup.rotation.z = -side * 0.62;
-      pGroup.scale.set(0.96, 1.0, 1.06);
-      pGroup.add(part(g.pauldron, m.polymer, 0, 0, 0, 'body'));
-      pGroup.add(part(g.pauldronRim, m.accent, 0, 0.002, 0, 'body', false));
-      armGroup.add(pGroup);
       // Upper arm aligned along -Y
       armGroup.add(part(g.upperArm, m.fabric, 0, -UPPER_LEN * 0.5, 0, 'body'));
       armGroup.add(part(g.bicepPlate, m.polymerLight, side * 0.056, -UPPER_LEN * 0.48, 0, 'body', false));
@@ -692,15 +704,15 @@ export class Robot {
     this.baseArmLQ = this.armL.quaternion.clone();
     this.baseArmRQ = this.armR.quaternion.clone();
 
-    // ---------- neck & sculpted helmeted head (zero gap!) ----------
+    // ---------- neck & sculpted helmeted head (seated snugly into armored collar) ----------
     this.neck = new THREE.Group();
     this.neck.position.y = 0.78;
     this.torso.add(this.neck);
 
-    this.neck.add(part(g.neckTube, m.pouch, 0, 0.06, 0, 'head', false));
+    this.neck.add(part(g.neckTube, m.pouch, 0, 0.035, 0, 'head', false));
 
     this.headGroup = new THREE.Group();
-    this.headGroup.position.set(0, 0.2, 0);
+    this.headGroup.position.set(0, 0.135, 0);
     this.head = this.headGroup; // preserved alias for headshot launches
     this.neck.add(this.headGroup);
 
@@ -779,7 +791,7 @@ export class Robot {
     bodyBox.position.y = 0.8;
     bodyBox.userData = { robot: this, part: 'body' };
     const headBox = new THREE.Mesh(g.headBox, m.hit);
-    headBox.position.y = 0.2;
+    headBox.position.y = 0.17;
     headBox.userData = { robot: this, part: 'head' };
     root.add(bodyBox);
     this.neck.add(headBox);
