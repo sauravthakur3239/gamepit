@@ -184,8 +184,10 @@ export class RaceRoom extends DurableObject {
         nums[15] = Math.max(r.dmg, Math.max(0, nums[15]));
         if (r.wrecked || nums[15] >= r.armor) {
           r.wrecked = true;
-          r.out = true;
-          if (nums[6] === 0) nums[6] = STATES.indexOf('wreck');
+          if (nums[6] === 0) {
+            nums[6] = STATES.indexOf('wreck');
+            r.out = true;
+          }
         }
         if (r.koLockAt && this.sim.time < r.koLockAt && nums[6] === 0) return;
         if (nums[6] !== 0) r.koLockAt = 0;
@@ -196,7 +198,10 @@ export class RaceRoom extends DurableObject {
         // the report is a little old: move it on to now
         const at = typeof m.at === 'number' && Number.isFinite(m.at) ? m.at : now;
         const age = Math.max(0, Math.min(0.5, (now - at) / 1000));
-        if (r.riding) r.z += r.v * age;
+        if (r.riding) {
+          r.z += r.v * age;
+          if (!r.air) r.yb = this.sim.track.heightAt(r.z);
+        }
         if (wasDown && r.riding && r.health <= 0) {
           const cap = Math.max(r.maxHealth * 0.4, r.maxHealth * (1 - (r.injuries || 0) * 0.15));
           r.health = Math.round(cap);
@@ -397,6 +402,8 @@ export class RaceRoom extends DurableObject {
             w: e.weapon,
             push: e.push,
             slow: e.slow,
+            side: e.side,
+            charge: Math.round((e.charge || 0) * 100) / 100,
             h: e.health,
             bikeDmg: Math.round((e.bikeDmg || 0) * 10) / 10,
             dmg: e.o ? Math.round(e.o.dmg) : 0,
@@ -410,7 +417,15 @@ export class RaceRoom extends DurableObject {
           out.push({ k: 'steal', a, o, w: e.weapon });
           break;
         case 'clash':
-          out.push({ k: 'clash', a, o, x: Math.round(e.x * 10) / 10, z: Math.round(e.z * 10) / 10 });
+          out.push({
+            k: 'clash',
+            a,
+            o,
+            x: Math.round(e.x * 10) / 10,
+            z: Math.round(e.z * 10) / 10,
+            side: e.side || 1,
+            sep: Math.round((e.sep || 2.6) * 100) / 100,
+          });
           break;
         case 'block':
           out.push({
@@ -419,7 +434,11 @@ export class RaceRoom extends DurableObject {
             o,
             side: e.side,
             dmg: Math.round(e.dmg),
+            bikeDmg: Math.round((e.bikeDmg || 0) * 10) / 10,
+            h: e.h,
             push: Math.round((e.push || 0) * 100) / 100,
+            rPush: Math.round((e.rPush || 0) * 100) / 100,
+            wrecked: !!e.wrecked,
           });
           break;
         case 'pickup':

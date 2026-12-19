@@ -15,6 +15,7 @@ const _n = new THREE.Vector3();
 const _c = new THREE.Color();
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
+const _q2 = new THREE.Quaternion();
 const _e = new THREE.Euler(0, 0, 0, 'YXZ');
 const _s = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
@@ -560,8 +561,12 @@ export class World {
         }
         worldPt(t, p.z, p.x, py, _v);
         if (pitchSlope) {
-          _e.set(-Math.atan(smoothSlope(t, p.z)), t.yawAt(p.z) + p.rot, 0, 'YXZ');
+          _e.set(-Math.atan(smoothSlope(t, p.z)), t.yawAt(p.z), 0, 'YXZ');
           _q.setFromEuler(_e);
+          if (p.rot) {
+            _q2.setFromAxisAngle(_up, p.rot);
+            _q.multiply(_q2);
+          }
         } else {
           _q.setFromAxisAngle(_up, t.yawAt(p.z) + p.rot);
         }

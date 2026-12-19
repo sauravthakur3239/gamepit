@@ -106,8 +106,12 @@ export function unpackServerOwned(r, row) {
   if (atk) {
     const kind = ATK[atk];
     const time = kind === 'kick' ? KICK.time : kind === 'swing' ? (WEAPONS[r.weapon]?.time ?? 0.56) : PUNCH.time;
-    if (!r.atk || r.atk.kind !== kind || Math.abs(r.atk.t - at) > 0.15)
-      r.atk = { kind, side, t: at, time, at: time, done: true };
+    const hitAt = time * (kind === 'kick' ? 0.4 : kind === 'swing' ? 0.5 : 0.42);
+    if (!r.atk || r.atk.kind !== kind || Math.abs(r.atk.t - at) > 0.15) {
+      r.atk = { kind, side, t: at, time, at: hitAt, done: at >= hitAt };
+    } else if (at >= hitAt) {
+      r.atk.done = true;
+    }
   } else if (r.atk && r.remote) r.atk = null;
   if (r.cop) r.cop.mode = COP[cop] || 'wait';
   if (fin) {

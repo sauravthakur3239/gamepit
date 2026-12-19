@@ -319,10 +319,11 @@ export function updateAudio(dt, s) {
     if (eng.packPan.pan) setParam('packPan', eng.packPan.pan, clamp(s.packPan || 0, -0.9, 0.9), 0.06, 0.03);
   }
 
-  // wind
+  // wind (tightens into a slipstream whistle when drafting)
   const spd = s.speed || 0;
-  setParam('windOut', eng.windOut.gain, Math.min(0.16, (spd * spd) / 24500), 0.06, 0.002);
-  setParam('windF', eng.windF.frequency, 520 + spd * 9, 0.08, 15);
+  const draft = clamp(s.draft || 0, 0, 1);
+  setParam('windOut', eng.windOut.gain, Math.min(0.18, (spd * spd) / 24500 + draft * 0.045), 0.06, 0.002);
+  setParam('windF', eng.windF.frequency, 520 + spd * 9 + draft * 480, 0.08, 15);
 
   // road & off-road gravel
   const onGround = s.on && !s.air;

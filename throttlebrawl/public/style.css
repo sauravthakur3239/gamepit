@@ -1010,6 +1010,7 @@ input#onCode {
 #hud.spectating #speed,
 #hud.spectating #gearRow,
 #hud.spectating #nitroBox,
+#hud.spectating #draftBadge,
 #hud.spectating #lookBtn,
 #hud.spectating #edgeL,
 #hud.spectating #edgeR {
@@ -1300,6 +1301,25 @@ input#onCode {
 }
 .bar.nitro-burn i {
   background: #8fe0ff;
+  transition: none;
+}
+#draftBadge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.12em;
+  color: #a8f0ff;
+  text-shadow: 0 1px 2px #000;
+}
+.bar.draft {
+  width: 68px;
+  height: 6px;
+}
+.bar.draft i {
+  background: linear-gradient(90deg, #34a7ff, #d6f8ff);
   transition: none;
 }
 .tr-btns {

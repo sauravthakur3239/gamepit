@@ -617,7 +617,11 @@ export class RaceView {
         st.landSquash = Math.max(0, st.landSquash - stepDt * 4.5);
 
         const basePitch = r.air ? -Math.atan2(r.vy, Math.max(5, r.v)) : -Math.atan(slope);
-        m.root.rotation.x = basePitch - st.wheelieVis * 0.45 + st.diveVis;
+        const wheelieAng = st.wheelieVis * 0.45;
+        m.root.rotation.x = basePitch - wheelieAng + st.diveVis;
+        if (!r.air && wheelieAng > 0.01) {
+          m.root.position.y += 0.34 * (1 - Math.cos(wheelieAng)) + 0.7 * Math.sin(wheelieAng);
+        }
 
         const wobble = r.hitT > 0 ? Math.sin(r.hitT * 40) * 0.12 : 0;
         m.lean.rotation.z = r.lean + wobble;
@@ -919,7 +923,7 @@ export class RaceView {
         if (d.hit && !this.hitDestructibles.has(d)) {
           this.hitDestructibles.add(d);
           if (Math.abs(d.z - camZ) < 180) {
-            t.toWorld(d.z, d.x, d.y || 0, _v);
+            t.toWorld(d.z, d.x, d.placement?.y ?? d.y ?? 0, _v);
             const dk = d.kind || d.type;
             const col = dk === 'cone' ? '#ff5a18' : dk === 'barrel' ? '#e65018' : '#9c6e3b';
             this.fx.emitDebris(_v.x, _v.y + 0.35, _v.z, 0, 3.8, 8, 12, col);

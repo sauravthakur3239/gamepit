@@ -157,6 +157,7 @@ class Racer {
       hazardCool: 0,
       rubCool: 0,
       bustCool: 0,
+      scrapeCool: 0,
       koLockAt: 0,
       rz: 0,
       rx: 0,
@@ -164,6 +165,7 @@ class Racer {
       rrot: 0,
       rrotY: 0,
       rrotZ: 0,
+      rvy: 0,
       rspin: 0,
       rspinY: 0,
       rspinZ: 0,
@@ -364,6 +366,7 @@ export class RaceSim {
       if (r.rubCool > 0) r.rubCool -= dt;
       if (r.hazardCool > 0) r.hazardCool -= dt;
       if (r.bustCool > 0) r.bustCool -= dt;
+      if (r.scrapeCool > 0) r.scrapeCool -= dt;
       if (r.remote) {
         this.deadReckon(r, dt);
         if (r.atk) this.updateAttack(r, dt);
@@ -463,8 +466,10 @@ export class RaceSim {
         r.rx += r.rvx * dt;
         if (r.state === 'fly') {
           const ground = this.track.heightAt(r.rz);
-          r.rvy -= G * dt;
-          r.ry = Math.max(ground + 0.25, r.ry + r.rvy * dt);
+          const rvy = Number.isFinite(r.rvy) ? r.rvy : 0;
+          r.rvy = rvy - G * dt;
+          if (Number.isFinite(r.ry)) r.ry = Math.max(ground + 0.25, r.ry + r.rvy * dt);
+          else r.ry = ground + 0.25;
           r.rrot += r.rspin * dt;
         }
       }
@@ -710,10 +715,27 @@ export class RaceSim {
     const wall = r.x < 0 ? L.wallL : L.wallR;
     const axNow = Math.abs(r.x);
     if (wall && axNow > wall - 0.45 && airH < 3.0) {
-      if (r.v > 15) return this.crash(r, 'wall', -Math.sign(r.x) * 0.5);
-      r.x = Math.sign(r.x) * (wall - 0.45);
-      r.v *= 0.6;
-      r.vx = 0;
+      const sign = Math.sign(r.x) || 1;
+      const latIn = sign * (r.vx + (r.air ? 0 : drift) + r.push);
+      if (r.v > 20 && latIn > 5.5) return this.crash(r, 'wall', -sign * 0.5);
+      if (r.v <= 15) {
+        r.x = sign * (wall - 0.45);
+        r.v *= 0.6;
+        r.vx = 0;
+      } else {
+        // glancing guardrail/wall scrape: bounce back with sparks and fairing damage
+        r.x = sign * (wall - 0.48);
+        r.vx = -sign * Math.max(1.5, Math.abs(r.vx) * 0.35);
+        r.push = -sign * Math.max(1.8, Math.abs(r.push) * 0.3);
+        r.v *= Math.max(0.78, 1 - 2.2 * dt);
+        r.dmg += (4.5 + Math.max(0, latIn) * 1.4) * (r.isHuman ? 1 : 0.6) * dt;
+        r.skid = Math.max(r.skid, 0.75);
+        if (r.scrapeCool <= 0) {
+          r.scrapeCool = 0.22;
+          this.emit('scrape', { r, side: sign, x: r.x, z: r.z, y: r.yb });
+        }
+        if (r.dmg >= r.armor && !r.isCop) return this.crash(r, 'wall', -sign * 0.5);
+      }
     }
     if (axNow > 40) r.x = Math.sign(r.x) * 40;
     if (axNow > SHOULDER - 0.5) {
@@ -1083,6 +1105,21 @@ export class RaceSim {
         if (dz > 2 && dz < 25 && o.v < r.v - 1 && Math.abs(o.x - x) < 1.2) s += 2;
       }
 
+      // mildly steer around visible oil/gravel hazards ahead
+      const s0 = this.track.seg(r.z);
+      const s1 = Math.min(this.track.N - 1, s0 + 10);
+      for (let hs = s0; hs <= s1; hs++) {
+        const hlist = this.layout.hazardsBySeg[hs];
+        if (!hlist) continue;
+        for (let hi = 0; hi < hlist.length; hi++) {
+          const hz = hlist[hi];
+          const dz = hz.z - r.z;
+          if (dz > 2 && dz < 48 && Math.abs(hz.x - x) < hz.r + 0.7) {
+            s += (hz.kind === 'oil' ? 2.8 : 1.4) * (1 - dz / 48);
+          }
+        }
+      }
+
       if (s < bestS) {
         bestS = s;
         best = x;
@@ -1158,6 +1195,7 @@ export class RaceSim {
         r.v < 14 &&
         p.state !== 'busted' &&
         p.state !== 'wreck' &&
+        !p.wrecked &&
         this.authority &&
         p.bustCool <= 0
       ) {
@@ -1184,7 +1222,8 @@ export class RaceSim {
       bd = 3;
     for (let i = 0; i < this.racers.length; i++) {
       const o = this.racers[i];
-      if (o === r || !o.riding) continue;
+      if (o === r || !o.riding || o.out) continue;
+      if (o.isCop && o.cop.mode === 'wait') continue;
       const d = Math.abs(o.z - r.z) + Math.abs(o.x - r.x) * 0.5;
       if (d < bd) {
         bd = d;
@@ -1269,7 +1308,7 @@ export class RaceSim {
       if (!o.remote) o.push -= sep;
       r.shockT = Math.max(r.shockT, 0.28);
       o.shockT = Math.max(o.shockT, 0.28);
-      this.emit('clash', { r, o, x: (r.x + o.x) * 0.5, z: (r.z + o.z) * 0.5 });
+      this.emit('clash', { r, o, x: (r.x + o.x) * 0.5, z: (r.z + o.z) * 0.5, side: k.side, sep: 2.6 });
       return;
     }
 
@@ -1292,14 +1331,50 @@ export class RaceSim {
       dmg *= 0.25;
       bikeDmg *= 0.25;
       push *= 0.45;
+      const appliedBikeDmg = bikeDmg * (o.isHuman ? 1 : 0.75);
       o.health = Math.max(0, o.health - dmg);
-      o.dmg += bikeDmg * (o.isHuman ? 1 : 0.75);
+      o.dmg += appliedBikeDmg;
       o.hitT = 0.2;
+      o.lastHitBy = r;
+      o.lastHitAt = this.time;
       o.shockT = Math.max(o.shockT, 0.15);
       r.shockT = Math.max(r.shockT, 0.22);
+      const rPush = -k.side * 1.4;
       if (!o.remote) o.push += push;
-      if (!r.remote) r.push -= k.side * 1.4;
-      this.emit('block', { r, o, side: k.side, dmg, push });
+      if (!r.remote) r.push += rPush;
+      const bikeWrecked = o.dmg >= o.armor && !o.isCop;
+      const ko = o.health <= 0 || bikeWrecked;
+      this.emit('block', {
+        r,
+        o,
+        side: k.side,
+        dmg,
+        bikeDmg: appliedBikeDmg,
+        h: o.health,
+        push,
+        rPush,
+        wrecked: bikeWrecked,
+        ko,
+      });
+      if (ko) {
+        o.koBy = r;
+        if (r.isHuman && !o.isCop) r.ko++;
+        if (r.isHuman && o.isCop && !o.copBountyPaid) {
+          o.copBountyPaid = true;
+          r.copKos++;
+          const bounty = 250 + this.level * 100;
+          r.bounty += bounty;
+          this.emit('copKo', { r, o, bounty });
+        }
+        if (o.weapon && !o.isCop) this.dropWeapon(o, k.side);
+        if (o.remote) o.koLockAt = this.time + 0.55;
+        this.crash(o, bikeWrecked ? 'wall' : 'ko', k.side);
+        if (bikeWrecked) {
+          o.wrecked = true;
+          if (o.remote) o.out = true;
+        }
+        this.emit('ko', { r, o, steal: null, side: k.side });
+      }
       return;
     }
 
@@ -1350,6 +1425,7 @@ export class RaceSim {
       kind: k.kind,
       weapon: w ? r.weapon : null,
       dmg,
+      charge: k.charge || 0,
       bikeDmg: appliedBikeDmg,
       wrecked: bikeWrecked,
       push,
@@ -1437,8 +1513,9 @@ export class RaceSim {
       const airH = r.riding ? r.yb - ground : r.ry - ground;
       this.traffic.forEachNear(z - 8, z + 24, (c) => {
         const dz = z - c.z;
+        const rx = r.riding ? r.x : r.rx;
         // mark brake lights when a rider is close ahead in the same lane
-        if (c.v > 0 && dz > 0 && dz < 22 && Math.abs(r.x - c.x) < c.wid * 0.5 + 0.7) c.braking = true;
+        if (c.v > 0 && dz > 0 && dz < 22 && Math.abs(rx - c.x) < c.wid * 0.5 + 0.7) c.braking = true;
         if (dz > c.len / 2 + 1.2 || dz < -c.len / 2 - 1.2) return false;
         const carH = c.type === 'truck' ? 2.8 : 1.7;
         if (airH >= carH) return false;

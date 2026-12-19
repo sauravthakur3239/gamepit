@@ -202,7 +202,13 @@ function newSave() {
 }
 function loadSave() {
   const s = readJson(SAVE_KEY, null);
-  return s && s.v === 1 ? s : null;
+  if (!s || s.v !== 1 || typeof s.money !== 'number' || !Array.isArray(s.qualified)) return null;
+  s.level = clamp(s.level | 0 || 1, 1, LEVELS);
+  s.bike = clamp(s.bike | 0 || 0, 0, BIKES.length - 1);
+  if (!Array.isArray(s.best)) s.best = TRACKS.map(() => 0);
+  if (!s.grudges || typeof s.grudges !== 'object') s.grudges = {};
+  if (!s.stats || typeof s.stats !== 'object') s.stats = { races: 0, wins: 0, kos: 0, busts: 0, earned: 0 };
+  return s;
 }
 let save = loadSave();
 const persist = () => save && writeStr(SAVE_KEY, JSON.stringify(save));
@@ -582,6 +588,7 @@ function setShopFocus(idx, bark = '') {
           delta('Hand', (b.handling - cur.handling) * 100),
           delta('Armor', b.armor - cur.armor),
           delta('Weight', (b.weight - cur.weight) * 100),
+          delta('Nitro', (b.nitro || 0) - (cur.nitro || 0)),
         ]
           .filter(Boolean)
           .join('') || '<span>Even match</span>';
@@ -710,6 +717,7 @@ function enterRaceUI() {
   $('hitFlash').style.opacity = 0;
   $('hitEdgeL').style.opacity = 0;
   $('hitEdgeR').style.opacity = 0;
+  $('draftBadge').classList.add('hidden');
 
   const hasNitro = p ? (p.maxNitro ?? BIKES[p.bike].nitro) > 0 : false;
   $('tNitro').classList.toggle('inv', !hasNitro);
@@ -828,10 +836,12 @@ function handleEvents(list) {
           cam.shake = Math.max(cam.shake, 0.28);
           cam.shakeDir = side * 0.65;
         } else if (e.r === p) {
-          cam.shake = Math.max(cam.shake, 0.12);
-          cam.shakeDir = (e.side || 0) * 0.3;
-          if (!onl.racing) cam.hitStop = Math.max(cam.hitStop, 0.026);
-          if (e.kind === 'kick') callout('SHOVE!');
+          const heavy = (e.charge || 0) > 0.5;
+          cam.shake = Math.max(cam.shake, heavy ? 0.22 : 0.12);
+          cam.shakeDir = (e.side || 0) * (heavy ? 0.45 : 0.3);
+          if (!onl.racing) cam.hitStop = Math.max(cam.hitStop, heavy ? 0.038 : 0.026);
+          if (heavy) callout(e.weapon ? 'SMASH!' : 'HEAVY HIT!');
+          else if (e.kind === 'kick') callout('SHOVE!');
           else if (e.weapon) callout('SMACK!');
         }
         break;
@@ -912,6 +922,21 @@ function handleEvents(list) {
         sfx('propHit', e.r === p ? 0.95 : vol(e.r), pan(e.r));
         if (e.r === p) cam.shake = Math.max(cam.shake, 0.14);
         break;
+      case 'scrape': {
+        sfx('scrape', e.r === p ? 0.75 : vol(e.r) * 0.6, pan(e.r));
+        if (view && track && e.r) {
+          const sz = e.z ?? e.r.z;
+          const yw = track.yawAt(sz);
+          const s = e.side || 1;
+          track.toWorld(sz, e.x ?? e.r.x, (e.y ?? e.r.yb) + 0.55, _a);
+          view.fx.emitSparks(_a.x, _a.y, _a.z, s * Math.cos(yw) * 2.8, 2.2, -s * Math.sin(yw) * 2.8, 8, false);
+        }
+        if (e.r === p) {
+          cam.shake = Math.max(cam.shake, 0.1);
+          cam.shakeDir = (e.side || 0) * 0.35;
+        }
+        break;
+      }
       case 'rub':
         if ((e.r === p || e.o === p) && rubCooldown <= 0) {
           rubCooldown = 0.25;
@@ -1216,6 +1241,14 @@ function updateHUD(dt) {
   }
   if (nitroActive) setWidth('nitroBurnBar', p.nitroT / NITRO_TIME);
 
+  const draft = p.riding && !p.finished ? clamp(p.draft || 0, 0, 1) : 0;
+  const draftOn = draft > 0.15;
+  if (hudCache.draftOn !== draftOn) {
+    hudCache.draftOn = draftOn;
+    $('draftBadge').classList.toggle('hidden', !draftOn);
+  }
+  if (draftOn) setWidth('draftBar', draft);
+
   // Target rival/cop & flanking alerts
   const foe = race.focus();
   if (foe) {
@@ -1487,6 +1520,7 @@ function finishRace() {
       save.best = TRACKS.map(() => 0);
       const bonus = LEVEL_INFO[save.level - 1].extra;
       save.money += bonus;
+      save.stats.earned += bonus;
       money.splice(money.length - 1, 0, ['Level bonus', bonus]);
       money[money.length - 1][1] = save.money;
       note = `Level ${save.level} unlocked! Longer roads, faster riders and more police.`;
@@ -1586,7 +1620,7 @@ function updateCamera(dt) {
     h = (close ? 1.62 : 2.72) - landDip - wheelie * 0.12;
     lookAheadZ = z + (close ? 16 : 14);
     lookX = x * 0.6 + cam.x * 0.4;
-    targetFov = 60 + sp * 0.16 + (r.nitroT > 0 ? 9 : 0) + wheelie * 2.5;
+    targetFov = 60 + sp * 0.16 + (r.nitroT > 0 ? 9 : 0) + wheelie * 2.5 + (r.draft || 0) * 3.5;
   }
 
   const cz = cam.z - back;
@@ -1911,6 +1945,7 @@ function frame(now) {
       air: p.air,
       offroad,
       skid: p.skid || 0,
+      draft: p.draft || 0,
       nitro: p.nitroT > 0,
       rev: p.rev || 0,
       style: bikeDef.style || (bikeDef.nitro ? 'nitro' : p.bike >= 2 ? 'sport' : 'rat'),
@@ -2339,7 +2374,7 @@ function applyNetEvents(list) {
           }
         }
         o.hitT = 0.3;
-        out.push({ type: 'hit', r, o, kind: e.kind, weapon: e.w, side: e.side });
+        out.push({ type: 'hit', r, o, kind: e.kind, weapon: e.w, side: e.side, charge: e.charge || 0 });
         break;
       case 'ko':
         if (!r || !o) break;
@@ -2347,22 +2382,43 @@ function applyNetEvents(list) {
         out.push({ type: 'ko', r, o, steal: e.steal });
         break;
       case 'steal':
+        if (o) o.weapon = null;
         if (o === p && p) p.atk = null;
+        if (r && e.w) r.weapon = e.w;
         if (r && o) out.push({ type: 'steal', r, o, weapon: e.w });
         break;
       case 'pickup':
+        if (r && e.w) r.weapon = e.w;
         if (r) out.push({ type: 'pickup', r, weapon: e.w });
         break;
       case 'copKo':
         if (r && o) out.push({ type: 'copKo', r, o, bounty: e.bounty });
         break;
       case 'clash':
+        if (r === p && p.riding) {
+          p.push -= (e.side || 1) * (e.sep || 2.6);
+          p.shockT = Math.max(p.shockT, 0.28);
+        } else if (o === p && p.riding) {
+          p.push += (e.side || 1) * (e.sep || 2.6);
+          p.shockT = Math.max(p.shockT, 0.28);
+        }
         if (r && o) out.push({ type: 'clash', r, o });
         break;
       case 'block':
-        if (o === p && p.riding) {
-          if (e.push) p.push += e.push;
+        if (o === p) {
+          if (p.riding && e.push) p.push += e.push;
           if (typeof e.h === 'number') p.health = e.h;
+          if (typeof e.bikeDmg === 'number' && e.bikeDmg > 0) {
+            p.dmg = Math.min(p.armor, Math.max(p.dmg, p.dmg + e.bikeDmg));
+          }
+          if (e.wrecked && !p.wrecked) {
+            p.dmg = Math.max(p.dmg, p.armor);
+            p.wrecked = true;
+            if (p.riding) race.crash(p, 'ko', e.side || 0);
+          }
+        } else if (r === p && p.riding && e.rPush) {
+          p.push += e.rPush;
+          p.shockT = Math.max(p.shockT, 0.22);
         }
         if (r && o) out.push({ type: 'block', r, o, side: e.side });
         break;
@@ -2423,7 +2479,15 @@ function showOnlineResults(m) {
     '<div class="ln tot"><span>Your knockouts</span><span>' +
     (me ? me.ko : 0) +
     '</span></div>' +
-    humans.map((h) => `<div class="ln"><span>${escapeHtml(h.name)}</span><span>${h.ko} KO</span></div>`).join('') +
+    (me && (me.steals || me.copKos)
+      ? `<div class="ln"><span>Steals · Cops downed</span><span>${me.steals || 0} · ${me.copKos || 0}</span></div>`
+      : '') +
+    humans
+      .map(
+        (h) =>
+          `<div class="ln"><span>${escapeHtml(h.name)}</span><span>${h.ko} KO${h.steals ? ` · ${h.steals} STL` : ''}</span></div>`,
+      )
+      .join('') +
     '<div class="note">The next race starts from the room.</div>';
   $('resFlavor').innerHTML = '';
   $('resOk').textContent = 'Back to the room';
