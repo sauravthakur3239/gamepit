@@ -57,7 +57,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (p === '/api/rooms') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(
       JSON.stringify({
         maps: MAP_LIST,

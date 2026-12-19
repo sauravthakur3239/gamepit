@@ -1585,6 +1585,20 @@ export function drawProjectile(ctx, b, t) {
       break;
     case 'grenade': {
       const G = GRENADES[b.nade || 'frag'];
+      const fuseLeft = (b.life ?? 1.5) - 0.5;
+      if (fuseLeft < 0.85) {
+        const urgency = Math.max(0, Math.min(1, 1 - fuseLeft / 0.85));
+        const pulse = 0.5 + 0.5 * Math.sin(t * (10 + urgency * 18));
+        ctx.save();
+        ctx.strokeStyle = rgba(G.light, 0.14 + urgency * 0.24 * pulse);
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([8, 8]);
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, G.radius * (0.25 + 0.75 * urgency), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
       circle(ctx, b.x, b.y, 5.5, G.color);
       if (b.nade === 'sticky') {
         ctx.strokeStyle = '#ffd23f';
@@ -1600,7 +1614,7 @@ export function drawProjectile(ctx, b, t) {
         ctx.arc(b.x, b.y, 8, 0, Math.PI * 2);
         ctx.stroke();
       }
-      const blink = (b.life ?? 1) < 0.6 ? 14 : 5;
+      const blink = fuseLeft < 0.6 ? 14 : 5;
       ctx.fillStyle = (t * blink) % 1 < 0.5 ? G.light : '#300';
       ctx.fillRect(b.x - 1.5, b.y - 8, 3, 3);
       break;

@@ -11,7 +11,9 @@ export function initAudio() {
     resumeAudio();
     return;
   }
-  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  ctx = new AC();
   master = ctx.createGain();
   master.gain.value = audio.volume;
   const comp = ctx.createDynamicsCompressor();
@@ -89,6 +91,14 @@ const SOUNDS = {
     noise(0.5 * v, 0.14, 1800, 'bandpass', 0.7, 0, p);
     tone(0.18 * v, 0.1, 220, 60, 'sawtooth', 0, p);
   },
+  burst: (v, p) => {
+    noise(0.45 * v, 0.09, 2300, 'bandpass', 0.9, 0, p);
+    tone(0.16 * v, 0.06, 360, 110, 'triangle', 0, p);
+  },
+  minigun: (v, p) => {
+    noise(0.4 * v, 0.07, 1350, 'bandpass', 0.75, 0, p);
+    tone(0.14 * v, 0.055, 190, 58, 'sawtooth', 0, p);
+  },
   shotgun: (v, p) => {
     noise(0.9 * v, 0.35, 900, 'lowpass', 0.6, 0, p);
     tone(0.3 * v, 0.2, 160, 40, 'sawtooth', 0, p);
@@ -104,8 +114,9 @@ const SOUNDS = {
     noise(0.3 * v, 0.3, 5000, 'highpass', 1, 0, p);
   },
   rocket: (v, p) => {
-    noise(0.6 * v, 0.5, 600, 'lowpass', 1, 0, p);
-    tone(0.15 * v, 0.4, 120, 400, 'sawtooth', 0, p);
+    noise(0.7 * v, 0.52, 580, 'lowpass', 0.9, 0, p);
+    tone(0.26 * v, 0.14, 115, 48, 'sine', 0, p);
+    tone(0.15 * v, 0.42, 130, 380, 'sawtooth', 0.02, p);
   },
   dmr: (v, p) => {
     noise(0.75 * v, 0.3, 1600, 'lowpass', 0.6, 0, p);
@@ -170,6 +181,13 @@ const SOUNDS = {
     noise(0.25 * v, 0.05, 3000, 'bandpass', 2);
     noise(0.25 * v, 0.06, 2000, 'bandpass', 2, 0.18);
   },
+  reloadDone: (v) => {
+    noise(0.22 * v, 0.045, 3800, 'highpass', 1.4);
+    tone(0.14 * v, 0.06, 620, 920, 'triangle', 0.02);
+  },
+  lowAmmo: (v) => {
+    tone(0.1 * v, 0.025, 1500, 900, 'triangle');
+  },
   empty: (v) => {
     tone(0.15 * v, 0.03, 1200, 1200, 'square');
   },
@@ -191,6 +209,11 @@ const SOUNDS = {
 };
 
 export function suspendAudio() {
+  if (jetGain && ctx) {
+    jetGain.gain.cancelScheduledValues(ctx.currentTime);
+    jetGain.gain.setValueAtTime(0, ctx.currentTime);
+    jetOn = false;
+  }
   if (ctx && ctx.state === 'running') ctx.suspend();
 }
 // iOS can also leave the context 'interrupted' (a call, Siri, app switch): resume from anything but running

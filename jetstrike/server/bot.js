@@ -35,6 +35,7 @@ export class BotBrain {
     this.retargetIn = 0;
     this.goal = null;
     this.goalIsHp = false;
+    this.hpScan = false;
     this.goalIn = 0;
     this.aim = this.p.aim || 0;
     this.aimErr = 0.5;
@@ -134,7 +135,9 @@ export class BotBrain {
 
     const lowHp = p.hp < 40;
     const wantPickup = !p.slots[0] || p.cur === 1 || lowHp;
-    if (wantPickup && (!this.goal || this.goalIn <= 0)) {
+    const needGoal = !this.goal || this.goalIn <= 0 || (lowHp && !this.goalIsHp && !this.hpScan);
+    if (wantPickup && needGoal) {
+      this.hpScan = lowHp;
       let best = null,
         bd = 900;
       for (const pk of room.pickups) {
@@ -150,7 +153,7 @@ export class BotBrain {
         this.goalIsHp = best.type === 'hp';
         this.goalIn = 4;
       }
-    }
+    } else if (!lowHp) this.hpScan = false;
 
     // opportunistically grab a nearby gun to mix things up
     if (!wantPickup && Math.random() < 0.01) {
@@ -219,8 +222,11 @@ export class BotBrain {
         dist > 180 &&
         dist < 520 &&
         Math.random() < 0.004 * this.skill
-      )
-        inp.grenade = true;
+      ) {
+        const throwA = this.aim - 0.25 * Math.sign(Math.cos(this.aim));
+        if (segTiles(map, p.x, p.y - 10, p.x + Math.cos(throwA) * 140, p.y - 10 + Math.sin(throwA) * 140) < 0)
+          inp.grenade = true;
+      }
     } else {
       this.seeT = 0;
       this.aimErr = Math.min(0.5, this.aimErr + dt * 0.5);

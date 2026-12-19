@@ -83,7 +83,7 @@ export function createConnection(ws, rooms) {
       if (msg.t === 'ping') {
         send(ws, { t: 'pong', c: msg.c });
         const r = +msg.r;
-        if (player && Number.isFinite(r)) player.rtt = Math.max(0, Math.min(1, r / 1000)); // seconds
+        if (mine() && Number.isFinite(r)) player.rtt = Math.max(0, Math.min(1, r / 1000)); // seconds
         return;
       }
       if (msg.t === 'leave') {

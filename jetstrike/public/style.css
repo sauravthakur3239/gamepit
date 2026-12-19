@@ -953,6 +953,18 @@ button.big.padfocus {
 .t-nade span {
   font-size: 0.85em;
 }
+.t-grenade[data-nade='sticky'] {
+  border-color: rgba(255, 210, 63, 0.72);
+}
+.t-grenade[data-nade='sticky'] i {
+  background: #ffd23f;
+}
+.t-grenade[data-nade='emp'] {
+  border-color: rgba(95, 208, 255, 0.78);
+}
+.t-grenade[data-nade='emp'] i {
+  background: #5fd0ff;
+}
 @keyframes tpulse {
   50% {
     box-shadow:

@@ -246,7 +246,7 @@ export class Room {
       this.push({ t: 'gone', id: p.id });
     }
     p.respawnAt = Infinity;
-    this.votes.delete(p.id);
+    if (this.votes.delete(p.id) && this.state === 'ended') this.push({ t: 'vote', ...this.voteSummary() });
   }
 
   // reconnect with the token from 'welcome': same player, same score, fresh spawn in a moment

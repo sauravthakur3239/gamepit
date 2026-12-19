@@ -73,7 +73,7 @@ export const WEAPONS = {
     pellets: 1,
     len: 32,
     color: '#47506b',
-    snd: 'rifle',
+    snd: 'burst',
     shake: 2,
   },
   shotgun: {
@@ -147,7 +147,7 @@ export const WEAPONS = {
     pellets: 1,
     len: 36,
     color: '#5a5f66',
-    snd: 'smg',
+    snd: 'minigun',
     shake: 2,
   },
   rail: {

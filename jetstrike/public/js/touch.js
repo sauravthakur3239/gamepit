@@ -117,9 +117,9 @@ export class TouchControls {
       b.className = 'tbtn t-' + id;
       b.innerHTML = `<span>${label}</span><i></i>`;
       b.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
+        if (kind !== 'tap') e.preventDefault();
         e.stopPropagation();
-        capture(b, e);
+        if (kind !== 'tap') capture(b, e);
         b.classList.add('down');
         if (kind === 'hold') this.held[id] = true;
         else if (kind === 'edge') this.input.edges.add(id);
@@ -325,6 +325,9 @@ export class TouchControls {
     set('reload', st.needReload, (v) => this.btn.reload.classList.toggle('hot', v));
     set('nades', st.nadeText, (v) => {
       this.btn.grenade.querySelector('i').textContent = v;
+    });
+    set('nadeType', st.nadeType || 'frag', (v) => {
+      this.btn.grenade.dataset.nade = v;
     });
     set('swap', st.hasSwap, (v) => this.btn.swap.classList.toggle('dim', !v));
     // while dead the buttons fade back so the death card can be read across the screen

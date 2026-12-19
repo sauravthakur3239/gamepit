@@ -431,7 +431,8 @@ function startGame(rejoin = null) {
     hazSurf: [],
     acc: 0,
     sendT: 0,
-    pingT: 0,
+    lastPingAt: 0,
+    lastBeepSec: -1,
     last: performance.now(),
     t: 0,
     paused: false,
@@ -723,6 +724,7 @@ function onMessage(m) {
       if (m.state === 'ended') {
         G.standings = m.standings || null;
         G.winTeam = m.winTeam ?? -1;
+        G.endT = G.t - 1;
         G.endAt = G.t + (m.next ?? 0);
         if (m.vote) {
           G.vote = m.vote;
@@ -1123,12 +1125,19 @@ function onEvent(e) {
       G.ts = [0, 0];
       G.vote = null;
       G.myVote = null;
+      G.streak = 0;
+      G.lastKillT = -9;
+      G.hitMark = 0;
+      G.killMark = 0;
+      G.lastBeepSec = -1;
+      G.feed.length = 0;
+      G.dmgDirs.length = 0;
+      G.projs.length = 0;
+      G.beams.length = 0;
       showVoteBar(false);
       if (e.map && e.map !== G.map?.id) {
         loadMap(e.map);
         G.parts.length = 0;
-        G.beams.length = 0;
-        G.projs.length = 0;
         banner(G.map.name.toUpperCase(), '#ffd166', 2.2, 'mid');
       }
       G.pickups = new Map(e.pickups.map((p) => [p.id, p]));
@@ -1273,7 +1282,7 @@ function muzzleFx(x, y, a, w) {
   if (W.kind === 'bullet') {
     part({
       x: x - Math.cos(a) * 18,
-      y,
+      y: y - Math.sin(a) * 18,
       vx: -Math.cos(a) * 60 + (Math.random() - 0.5) * 80,
       vy: -160 - Math.random() * 80,
       life: 1.2,
@@ -1312,7 +1321,7 @@ function muzzleFx(x, y, a, w) {
 function explosionFx(x, y, r) {
   part({ type: 'glow', x, y, life: 0.22, size: r * 1.6, color: '#fff2c0' });
   part({ type: 'ring', x, y, life: 0.35, size: r * 1.2, color: '#ffd28a' });
-  const n = quality.partMax > 800 ? 1 : 0.5;
+  const n = quality.partMax >= 700 ? 1 : quality.partMax >= 500 ? 0.8 : 0.5;
   for (let i = 0; i < 22 * n; i++) {
     const a = Math.random() * Math.PI * 2,
       s = Math.random() * r * 3.2;
@@ -1460,6 +1469,7 @@ function finishReload() {
     s.mag += take;
     s.reserve -= take;
   }
+  play('reloadDone');
 }
 function swapTo(c) {
   const me = G.me;
@@ -1521,6 +1531,7 @@ function tryFire(inp) {
     const x1 = ox + (ex - ox) * t,
       y1 = oy + (ey - oy) * t;
     G.beams.push({ x0: ox, y0: oy, x1, y1, life: 0.35, max: 0.35 });
+    part({ type: 'ring', x: ox, y: oy, life: 0.16, size: 22, color: '#9be8ff' });
     sparks(x1, y1, '#9be8ff', 10);
     act({ t: 'fire', w: s.id, x: +ox.toFixed(1), y: +oy.toFixed(1), a: +a.toFixed(4), s: seq });
     muzzleFx(ox, oy, a, s.id);
@@ -1540,6 +1551,7 @@ function tryFire(inp) {
     muzzleFx(ox, oy, a, s.id);
   }
   if (W.kind !== 'flame' || Math.random() < 0.25) play(W.snd);
+  if (W.mag >= 6 && s.mag > 0 && s.mag <= Math.ceil(W.mag * 0.25)) play('lowAmmo');
   if (s.id === 'shotgun' || s.id === 'rocket') {
     me.vx -= Math.cos(a) * 160;
     me.vy -= Math.sin(a) * 120;
@@ -1657,6 +1669,7 @@ function fixedStep(inp) {
     stepBody(me, i2, dt, map);
     if (me.onGround && !me.wasGround && vyBefore > 450) {
       dust(me.x, me.y + PH / 2, 6, 1.2);
+      addKick(Math.PI / 2, Math.min(4, (vyBefore - 400) / 140));
       play('bounce');
     }
     if (me.onGround && Math.abs(me.vx) > 200 && Math.random() < 0.08)
@@ -1987,7 +2000,13 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     setJet(false);
     suspendAudio();
-  } else if (G) resumeAudio();
+  } else if (G) {
+    resumeAudio();
+    if (performance.now() - G.lastPingAt >= 2000) {
+      G.lastPingAt = performance.now();
+      send({ t: 'ping', c: performance.now(), r: G.ping || 0 });
+    }
+  }
 });
 
 function frame(nowMs) {
@@ -2043,7 +2062,7 @@ function frame(nowMs) {
     const nav = overlayNav($('pause'));
     if (nav.back) setPaused(false);
   }
-  input.setLockWanted(G.state === 'playing' && !G.paused && !controlsOpen());
+  input.setLockWanted(G.state === 'playing' && !G.paused && !G.chatOpen && !controlsOpen());
   if (inp.chat && canChat()) openChat();
   const active = !G.paused && G.state === 'playing' && me.alive;
   if (!G.paused) me.aim = aimFromInput(inp);
@@ -2083,6 +2102,7 @@ function frame(nowMs) {
       needReload: !!ts && ts.mag === 0 && ts.reserve !== 0 && !me.reloadEnd,
       canPickup: me.alive && nearPickup() !== null,
       nadeText: String(me.nades[me.nadeSel] || 0),
+      nadeType: me.nadeSel,
       dead: !me.alive,
     });
   }
@@ -2140,10 +2160,16 @@ function frame(nowMs) {
       G.sendT = 0;
     }
   }
-  G.pingT += dt;
-  if (G.pingT > 2) {
-    G.pingT = 0;
-    send({ t: 'ping', c: performance.now(), r: G.ping || 0 });
+  if (nowMs - G.lastPingAt >= 2000) {
+    G.lastPingAt = nowMs;
+    send({ t: 'ping', c: nowMs, r: G.ping || 0 });
+  }
+  if (G.state === 'playing' && G.timeLeft > 0 && G.timeLeft <= 5.05) {
+    const sec = Math.ceil(G.timeLeft);
+    if (sec !== G.lastBeepSec) {
+      G.lastBeepSec = sec;
+      play('beep');
+    }
   }
 
   const W = curW();
@@ -2439,16 +2465,28 @@ function drawHUD(inp, chx, chy, scale, cx, cy) {
     ctx.fill();
     ctx.restore();
   }
-  // teammate markers at the screen edge
+  // teammate markers at the screen edge (ray-clamped inside safe area so angles stay accurate)
   if (G.mode === 'tdm') {
+    const cx0 = safe.l + (W - safe.l - safe.r) / 2,
+      cy0 = safe.t + (H - safe.t - safe.b) / 2;
+    const hw = Math.max(40, (W - safe.l - safe.r) / 2 - 22),
+      hh = Math.max(40, (H - safe.t - safe.b) / 2 - 22);
     for (const o of G.others.values()) {
       if (!o.alive || !o.mate) continue;
       const sx = W / 2 + (o.x - cx) * scale,
         sy = H / 2 + (o.y - cy) * scale;
-      if (sx > 0 && sx < W && sy > 0 && sy < H) continue;
-      const a = Math.atan2(sy - H / 2, sx - W / 2);
-      const ex = Math.max(24, Math.min(W - 24, W / 2 + Math.cos(a) * W)),
-        ey = Math.max(24, Math.min(H - 24, H / 2 + Math.sin(a) * H));
+      if (sx > safe.l && sx < W - safe.r && sy > safe.t && sy < H - safe.b) continue;
+      const dx = sx - cx0,
+        dy = sy - cy0,
+        a = Math.atan2(dy, dx);
+      const ca = Math.cos(a),
+        sa = Math.sin(a);
+      const ray = Math.min(
+        Math.abs(ca) > 1e-4 ? hw / Math.abs(ca) : 1e9,
+        Math.abs(sa) > 1e-4 ? hh / Math.abs(sa) : 1e9,
+      );
+      const ex = cx0 + ca * ray,
+        ey = cy0 + sa * ray;
       ctx.save();
       ctx.translate(ex, ey);
       ctx.rotate(a);
@@ -3075,11 +3113,16 @@ function drawMinimap(cx, cy, scale, compact) {
   ctx.globalAlpha = 1;
   ctx.imageSmoothingEnabled = true;
   const k = s / TILE;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
   ctx.strokeStyle = 'rgba(255,255,255,0.45)';
   ctx.lineWidth = 1;
   const vw = G.viewW,
     vh = innerHeight / scale;
   ctx.strokeRect(x + (cx - vw / 2) * k, y + (cy - vh / 2) * k, vw * k, vh * k);
+  ctx.restore();
   for (const pk of G.pickups.values())
     if (pk.active) {
       ctx.fillStyle = pk.type === 'hp' ? '#5ee06a' : '#ffd166';
