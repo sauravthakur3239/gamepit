@@ -46,8 +46,18 @@ const settings = Object.assign(
   JSON.parse(localStorage.getItem('haulway.settings') || '{}'),
 );
 const saveSettings = () => localStorage.setItem('haulway.settings', JSON.stringify(settings));
-const quality = settings.quality === 'auto' ? (mobile ? 0 : 2) : Number(settings.quality);
-let runtimeTier = quality;
+const quality = settings.quality === 'auto' ? (mobile ? 1 : 2) : Number(settings.quality);
+let runtimeTier = settings.quality === 'auto' ? 2 : quality;
+
+// ---------- safe area (arcade host iframe inset forwarding) ----------
+addEventListener('message', (e) => {
+  const d = e.data;
+  if (parent === window || e.source !== parent || d?.type !== 'arcade:safe-area') return;
+  for (const k of ['t', 'r', 'b', 'l']) {
+    document.documentElement.style.setProperty(`--host-sa-${k}`, Math.max(0, Math.min(120, +d[k] || 0)) + 'px');
+  }
+  dispatchEvent(new Event('resize'));
+});
 
 // ---------- renderer ----------
 const canvas = $('game');
@@ -64,21 +74,53 @@ renderer.toneMappingExposure = 1.0;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 4000);
 const rearCam = new THREE.PerspectiveCamera(75, 16 / 9, 0.2, 500);
+function viewSize() {
+  const vv = window.visualViewport;
+  return {
+    w: Math.max(1, Math.round(vv ? vv.width : innerWidth)),
+    h: Math.max(1, Math.round(vv ? vv.height : innerHeight)),
+  };
+}
 function pixelRatio() {
-  return runtimeTier >= 2
-    ? Math.min(devicePixelRatio, mobile ? 1.5 : 2)
-    : runtimeTier === 1
-      ? Math.min(devicePixelRatio, 1.25)
-      : Math.min(devicePixelRatio, 1) * 0.8;
+  const dpr = window.devicePixelRatio || 1;
+  if (settings.quality === '2') return Math.min(dpr, 2.5);
+  if (settings.quality === '1') return Math.min(dpr, 1.5);
+  if (settings.quality === '0') return Math.min(dpr, 1.0);
+  // Auto: start crisp on both desktop & mobile; never drop below 1.25 on hiDPI screens
+  return runtimeTier >= 2 ? Math.min(dpr, 2) : runtimeTier === 1 ? Math.min(dpr, 1.5) : Math.min(dpr, 1.25);
+}
+function syncMiniSize() {
+  const mc = $('mini');
+  if (!mc) return;
+  const r = mc.getBoundingClientRect();
+  const cssW = Math.round(r.width) || (mobile ? 120 : 220);
+  const cssH = Math.round(r.height) || cssW;
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const pw = Math.round(cssW * dpr);
+  const ph = Math.round(cssH * dpr);
+  if (mc.width !== pw || mc.height !== ph) {
+    mc.width = pw;
+    mc.height = ph;
+  }
 }
 function resize() {
+  const { w, h } = viewSize();
   renderer.setPixelRatio(pixelRatio());
-  renderer.setSize(innerWidth, innerHeight, false);
-  camera.aspect = innerWidth / innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  syncMiniSize();
+  if (G.state === 'map') {
+    const c = $('bigmap');
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+    drawBigMap();
+  }
 }
 addEventListener('resize', resize);
-resize();
+addEventListener('orientationchange', () => setTimeout(resize, 60));
+window.visualViewport?.addEventListener('resize', resize);
 document.body.classList.toggle('touch', mobile);
 
 const input = new Input(canvas, $('touch'));
@@ -108,11 +150,12 @@ const G = {
   ctx: null,
   mapView: { x: 0, z: 0, scale: 0.12 },
   lastLimit: 90,
-  fps: { n: 0, t: 0 },
+  fps: { n: 0, t: 0, slow: 0, warm: 0 },
   lastCity: null,
   titleT: 0,
   fovK: 0,
 };
+resize();
 let save = null;
 
 function newSave() {
@@ -323,6 +366,9 @@ function startGame(s) {
   moneySnap(s.money);
   $('hud').classList.remove('hidden');
   $('touch').classList.toggle('hidden', !mobile);
+  G.fps.warm = 0;
+  G.fps.n = G.fps.t = G.fps.slow = 0;
+  syncMiniSize();
   if (!s.job && s.stats.deliveries === 0) {
     toast('Welcome! Stop in the yard and press F to pick your first job.', 'good', 7000);
   }
@@ -795,8 +841,10 @@ function openMap() {
   G.state = 'map';
   show('mapScreen');
   const c = $('bigmap');
-  c.width = innerWidth * Math.min(devicePixelRatio, 2);
-  c.height = innerHeight * Math.min(devicePixelRatio, 2);
+  const { w, h } = viewSize();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  c.width = Math.round(w * dpr);
+  c.height = Math.round(h * dpr);
   G.mapView.x = -100;
   G.mapView.z = 0;
   G.mapView.scale = Math.min(c.width, c.height) / 5900;
@@ -820,7 +868,7 @@ function drawBigMap() {
   });
   c.addEventListener('pointermove', (e) => {
     if (!drag) return;
-    const k = Math.min(devicePixelRatio, 2) / G.mapView.scale;
+    const k = Math.min(window.devicePixelRatio || 1, 2.5) / G.mapView.scale;
     G.mapView.x -= (e.clientX - drag.x) * k;
     G.mapView.z -= (e.clientY - drag.y) * k;
     drag = { x: e.clientX, y: e.clientY };
@@ -1344,39 +1392,48 @@ function driveCamera(dt) {
 }
 
 function render() {
+  const { w: vw, h: vh } = viewSize();
   renderer.setScissorTest(false);
-  renderer.setViewport(0, 0, innerWidth, innerHeight);
+  renderer.setViewport(0, 0, vw, vh);
   renderer.render(scene, camera);
   const rc = $('rearcam');
   const showRear = G.state === 'drive' && truck.gear < 0;
   if (rc.classList.contains('hidden') === showRear) rc.classList.toggle('hidden', !showRear);
   if (showRear) {
     const r = rc.getBoundingClientRect();
+    const rx = clamp(r.left, 0, vw - 1);
+    const ry = clamp(vh - r.bottom, 0, vh - 1);
+    const rw = clamp(r.width, 1, vw - rx);
+    const rh = clamp(r.height, 1, vh - ry);
     const t = truck.trailer;
-    let root = t ? t.model.root : truck.model.root;
+    const root = t ? t.model.root : truck.model.root;
     root.updateMatrixWorld();
     const rear = t ? 1.3 - t.spec.length : -1.7;
     rearCam.position.set(0, t ? 4.3 : 3.2, rear - 0.3).applyMatrix4(root.matrixWorld);
     tmpV.set(0, 0, rear - 9).applyMatrix4(root.matrixWorld);
     rearCam.up.set(0, 1, 0);
     rearCam.lookAt(tmpV);
-    rearCam.aspect = r.width / r.height;
+    rearCam.aspect = rw / rh;
     rearCam.updateProjectionMatrix();
     renderer.setScissorTest(true);
-    renderer.setScissor(r.left, innerHeight - r.bottom, r.width, r.height);
-    renderer.setViewport(r.left, innerHeight - r.bottom, r.width, r.height);
+    renderer.setScissor(rx, ry, rw, rh);
+    renderer.setViewport(rx, ry, rw, rh);
     renderer.render(scene, rearCam);
     renderer.setScissorTest(false);
-    renderer.setViewport(0, 0, innerWidth, innerHeight);
+    renderer.setViewport(0, 0, vw, vh);
   }
 }
 
 function watchFps(dt) {
-  if (settings.quality !== 'auto' || G.state !== 'drive' || runtimeTier === 0 || document.hidden) return;
-  // a long frame means the page was in the background: don't count it
+  if (settings.quality !== 'auto' || G.state !== 'drive' || runtimeTier <= 0 || document.hidden) return;
+  // ignore initial shader compilation & tab-background pauses so phones start & stay crisp
   if (dt > 0.25) {
     G.fps.n = G.fps.t = 0;
     G.fps.slow = 0;
+    return;
+  }
+  if (G.fps.warm < 4) {
+    G.fps.warm += dt;
     return;
   }
   G.fps.n++;
@@ -1384,8 +1441,9 @@ function watchFps(dt) {
   if (G.fps.t < 4) return;
   const rate = G.fps.n / G.fps.t;
   G.fps.n = G.fps.t = 0;
-  // below ~45 fps driving feels laggy: step the resolution (and then shadows) down
-  G.fps.slow = rate < 45 ? (G.fps.slow || 0) + 1 : 0;
+  // only step down after sustained real slowness (<35 fps on mobile, <42 fps on desktop)
+  const floorFps = mobile ? 35 : 42;
+  G.fps.slow = rate < floorFps ? (G.fps.slow || 0) + 1 : 0;
   if (G.fps.slow >= 2) {
     G.fps.slow = 0;
     runtimeTier--;
@@ -1513,7 +1571,15 @@ function updateHud(dt) {
   if (miniTimer <= 0) {
     miniTimer = 1 / 30;
     const mc = $('mini');
-    mapView.drawMini(mc.getContext('2d'), t, G.route, traffic, scen.cameras, G.dest, mc.width, mc.height);
+    const r = mc.getBoundingClientRect();
+    const cssW = Math.round(r.width) || (mobile ? 120 : 220);
+    const cssH = Math.round(r.height) || cssW;
+    const dpr = mc.width / cssW || 1;
+    const ctx = mc.getContext('2d');
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    mapView.drawMini(ctx, t, G.route, traffic, scen.cameras, G.dest, cssW, cssH);
+    ctx.restore();
   }
 }
 function routeRemaining() {

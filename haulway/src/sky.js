@@ -25,6 +25,12 @@ const ZEN = new THREE.Color(),
 export class Sky {
   constructor(scene, renderer, quality) {
     this.scene = scene;
+    this.renderer = renderer;
+    this.pmrem = renderer ? new THREE.PMREMGenerator(renderer) : null;
+    if (this.pmrem) this.pmrem.compileEquirectangularShader();
+    this.envRT = null;
+    this.envHour = -999;
+    this.envScene = this.makeEnvScene();
     this.uniforms = {
       zenith: { value: new THREE.Color() },
       horizon: { value: new THREE.Color() },
@@ -137,7 +143,82 @@ export class Sky {
     this.dome.position.copy(focus);
     this.sun.position.copy(focus).addScaledVector(dir, 300);
     this.sun.target.position.copy(focus);
+    // bake a compact procedural environment map when the time of day shifts noticeably
+    if (this.pmrem) {
+      let dh = Math.abs(hour - this.envHour);
+      if (this.envHour < 0 || Math.min(dh, 24 - dh) > 1.75) {
+        this.envHour = hour;
+        this.bakeEnv(zen, hor, sunC, dir, this.night);
+      }
+      this.scene.environmentIntensity = lerp(0.95, 0.32, this.night);
+    }
     // snap the shadow camera to texels to stop shimmering
     return this.night;
+  }
+
+  // lightweight procedural sky/horizon/sun/ground scene for crisp PBR paint, chrome & glass reflections
+  makeEnvScene() {
+    const s = new THREE.Scene();
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      uniforms: {
+        zen: { value: new THREE.Color('#2f6dc2') },
+        hor: { value: new THREE.Color('#c8d8e8') },
+        gnd: { value: new THREE.Color('#3b3c34') },
+        sunDir: { value: new THREE.Vector3(0.4, 0.65, 0.4).normalize() },
+        sunCol: { value: new THREE.Color('#fff6e6') },
+        night: { value: 0 },
+      },
+      vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `uniform vec3 zen; uniform vec3 hor; uniform vec3 gnd; uniform vec3 sunDir; uniform vec3 sunCol; uniform float night; varying vec3 vDir;
+        void main(){
+          vec3 d = normalize(vDir);
+          vec3 col;
+          if (d.y >= 0.0) {
+            col = mix(hor, zen, pow(d.y, 0.5));
+            // subtle bright cloud band near mid-sky for lively car/chrome reflections
+            float band = exp(-pow((d.y - 0.24) * 5.0, 2.0)) * (0.5 + 0.5 * sin(d.x * 9.0 + d.z * 6.0));
+            col += mix(vec3(0.28), vec3(0.03), night) * band;
+          } else {
+            col = mix(hor * 0.55, gnd, clamp(-d.y * 3.2, 0.0, 1.0));
+          }
+          float sd = max(dot(d, sunDir), 0.0);
+          col += sunCol * (pow(sd, 90.0) * 3.5 + pow(sd, 8.0) * 0.35) * (1.0 - night * 0.55);
+          gl_FragColor = vec4(col, 1.0);
+        }`,
+    });
+    this.envSkyMat = skyMat;
+    s.add(new THREE.Mesh(new THREE.SphereGeometry(20, 24, 14), skyMat));
+    // subtle overhead specular strip & dark horizon road band for clearcoat definition on paint & mirrors
+    const roadMat = new THREE.MeshBasicMaterial({ color: '#24272c', side: THREE.DoubleSide });
+    const road = new THREE.Mesh(new THREE.RingGeometry(2.5, 16, 20).rotateX(-Math.PI / 2), roadMat);
+    road.position.y = -4;
+    s.add(road);
+    return s;
+  }
+
+  bakeEnv(zen, hor, sunC, dir, night) {
+    const u = this.envSkyMat.uniforms;
+    u.zen.value.copy(zen);
+    u.hor.value.copy(hor);
+    u.sunCol.value.copy(sunC);
+    u.sunDir.value.copy(dir);
+    u.night.value = night;
+    u.gnd.value.set(night > 0.5 ? '#161920' : '#4a473a');
+    const rt = this.pmrem.fromScene(this.envScene, 0.035);
+    if (this.envRT) this.envRT.dispose();
+    this.envRT = rt;
+    this.scene.environment = rt.texture;
+  }
+
+  dispose() {
+    if (this.envRT) {
+      this.envRT.dispose();
+      this.envRT = null;
+    }
+    if (this.pmrem) {
+      this.pmrem.dispose();
+      this.pmrem = null;
+    }
   }
 }

@@ -44,52 +44,201 @@ function vc(g, hex) {
   return g;
 }
 const B = (w, h, l, x, y, z, hex) => vc(new THREE.BoxGeometry(w, h, l).translate(x, y, z), hex);
-function wheels(track, zs, r = 0.34) {
+// extrude a 2D side profile (z, y) along vehicle width x for realistic sloped windshields & curves
+function profile(pts, width, hex, bevel = 0.06) {
+  const sh = new THREE.Shape();
+  sh.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) sh.lineTo(pts[i][0], pts[i][1]);
+  sh.closePath();
+  const depth = Math.max(0.05, width - bevel * 2);
+  const g = new THREE.ExtrudeGeometry(sh, {
+    depth,
+    bevelEnabled: bevel > 0,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 2,
+    curveSegments: 4,
+  });
+  // Extrude builds along +Z with shape (X, Y). Map shape X -> vehicle Z, extrude Z -> vehicle X.
+  g.translate(0, 0, -depth / 2);
+  g.rotateY(-Math.PI / 2);
+  return vc(g, hex);
+}
+function wheels(track, zs, r = 0.34, w = 0.24) {
   const out = [];
   for (const z of zs)
-    for (const s of [1, -1])
+    for (const s of [1, -1]) {
+      out.push(vc(new THREE.CylinderGeometry(r, r, w, 14).rotateZ(Math.PI / 2).translate(s * track, r, z), '#151618'));
       out.push(
-        vc(new THREE.CylinderGeometry(r, r, 0.26, 10).rotateZ(Math.PI / 2).translate(s * track, r, z), '#151515'),
+        vc(
+          new THREE.CylinderGeometry(r * 0.62, r * 0.62, w + 0.025, 10).rotateZ(Math.PI / 2).translate(s * track, r, z),
+          '#aeb4bc',
+        ),
       );
+      out.push(
+        vc(
+          new THREE.CylinderGeometry(r * 0.22, r * 0.22, w + 0.04, 8).rotateZ(Math.PI / 2).translate(s * track, r, z),
+          '#3a3f46',
+        ),
+      );
+    }
   return out;
 }
-const GLASS = '#1e2730';
+const GLASS = '#192633';
+const TRIM = '#22262b';
+const CHROME = '#cdd3da';
 
 function bodyGeometry(type) {
   if (type === 'car')
     return mergeGeometries([
-      B(1.8, 0.62, 4.4, 0, 0.62, 0, '#ffffff'),
-      B(1.62, 0.5, 2.2, 0, 1.18, -0.2, GLASS),
-      B(1.5, 0.06, 1.9, 0, 1.45, -0.25, '#ffffff'),
-      ...wheels(0.82, [1.35, -1.35]),
+      // sculpted sedan/fastback body silhouette
+      profile(
+        [
+          [-2.08, 0.32],
+          [2.04, 0.32],
+          [2.16, 0.56],
+          [2.06, 0.84],
+          [1.06, 0.94],
+          [0.34, 1.4],
+          [-0.9, 1.4],
+          [-1.56, 0.96],
+          [-2.14, 0.86],
+          [-2.16, 0.44],
+        ],
+        1.78,
+        '#ffffff',
+        0.07,
+      ),
+      // dark tinted greenhouse inset slightly inside roof/pillars for realistic glass band
+      profile(
+        [
+          [0.98, 0.94],
+          [0.32, 1.36],
+          [-0.86, 1.36],
+          [-1.46, 0.96],
+        ],
+        1.82,
+        GLASS,
+        0.02,
+      ),
+      // bumpers, lower sill skirt, grille & side mirrors
+      B(1.86, 0.2, 0.26, 0, 0.4, 2.13, TRIM),
+      B(1.86, 0.22, 0.24, 0, 0.42, -2.12, TRIM),
+      B(1.84, 0.14, 3.2, 0, 0.3, 0, TRIM),
+      B(1.06, 0.22, 0.08, 0, 0.62, 2.18, TRIM),
+      B(1.02, 0.04, 0.04, 0, 0.68, 2.22, CHROME),
+      B(0.24, 0.11, 0.16, 0.97, 0.98, 0.72, '#ffffff'),
+      B(0.24, 0.11, 0.16, -0.97, 0.98, 0.72, '#ffffff'),
+      // dark wheel-well arches
+      B(0.18, 0.42, 0.88, 0.86, 0.46, 1.34, '#111214'),
+      B(0.18, 0.42, 0.88, -0.86, 0.46, 1.34, '#111214'),
+      B(0.18, 0.42, 0.88, 0.86, 0.46, -1.34, '#111214'),
+      B(0.18, 0.42, 0.88, -0.86, 0.46, -1.34, '#111214'),
+      ...wheels(0.82, [1.34, -1.34], 0.34, 0.24),
     ]);
   if (type === 'van')
     return mergeGeometries([
-      B(2.0, 1.75, 4.0, 0, 1.3, -0.6, '#ffffff'),
-      B(2.0, 0.9, 1.3, 0, 0.85, 2.0, '#ffffff'),
-      B(1.86, 0.7, 0.9, 0, 1.75, 1.6, GLASS),
-      ...wheels(0.9, [1.75, -1.7], 0.36),
+      profile(
+        [
+          [-2.58, 0.4],
+          [2.5, 0.4],
+          [2.6, 0.72],
+          [2.46, 1.18],
+          [1.88, 1.36],
+          [1.18, 2.14],
+          [-2.42, 2.16],
+          [-2.6, 1.98],
+          [-2.62, 0.56],
+        ],
+        1.98,
+        '#ffffff',
+        0.07,
+      ),
+      // angled front windshield + front door windows
+      profile(
+        [
+          [1.86, 1.35],
+          [1.22, 2.02],
+          [0.72, 2.02],
+          [0.72, 1.35],
+        ],
+        2.02,
+        GLASS,
+        0.02,
+      ),
+      // bumpers, lower cladding, grille & mirrors
+      B(2.04, 0.28, 0.28, 0, 0.46, 2.58, TRIM),
+      B(2.04, 0.26, 0.26, 0, 0.46, -2.56, TRIM),
+      B(2.04, 0.2, 4.4, 0, 0.42, -0.05, TRIM),
+      B(1.24, 0.38, 0.08, 0, 0.88, 2.6, TRIM),
+      B(1.18, 0.05, 0.04, 0, 0.96, 2.64, CHROME),
+      B(0.24, 0.32, 0.14, 1.1, 1.56, 1.48, TRIM),
+      B(0.24, 0.32, 0.14, -1.1, 1.56, 1.48, TRIM),
+      ...wheels(0.92, [1.74, -1.68], 0.36, 0.26),
     ]);
   return mergeGeometries([
-    B(2.4, 2.3, 2.0, 0, 1.75, 3.5, '#ffffff'),
-    B(2.3, 0.85, 0.1, 0, 2.3, 4.52, GLASS),
-    B(2.5, 2.9, 6.6, 0, 2.15, -0.9, '#f4f4f4'),
-    B(1.0, 0.3, 8.6, 0, 0.75, 0, '#222222'),
-    ...wheels(1.0, [3.4, -2.2, -3.4], 0.48),
+    // contoured box-truck cab with roof deflector fairing
+    profile(
+      [
+        [2.52, 0.85],
+        [4.52, 0.85],
+        [4.58, 1.65],
+        [4.46, 2.86],
+        [3.88, 3.0],
+        [2.52, 3.0],
+      ],
+      2.38,
+      '#ffffff',
+      0.06,
+    ),
+    // wind fairing blending cab into cargo box
+    profile(
+      [
+        [2.52, 2.98],
+        [3.82, 2.98],
+        [2.82, 3.58],
+        [2.52, 3.58],
+      ],
+      2.32,
+      '#ffffff',
+      0.03,
+    ),
+    B(2.26, 0.86, 0.12, 0, 2.34, 4.54, GLASS),
+    B(0.08, 0.68, 1.1, 1.21, 2.34, 3.85, GLASS),
+    B(0.08, 0.68, 1.1, -1.21, 2.34, 3.85, GLASS),
+    B(1.62, 0.66, 0.08, 0, 1.38, 4.58, TRIM),
+    B(1.52, 0.06, 0.04, 0, 1.52, 4.62, CHROME),
+    B(1.52, 0.06, 0.04, 0, 1.3, 4.62, CHROME),
+    B(2.44, 0.36, 0.26, 0, 0.84, 4.54, TRIM),
+    B(0.24, 0.44, 0.18, 1.36, 2.3, 4.3, TRIM),
+    B(0.24, 0.44, 0.18, -1.36, 2.3, 4.3, TRIM),
+    // cargo box with edge trim & chassis rails
+    B(2.5, 2.86, 6.72, 0, 2.24, -1.04, '#f2f2ef'),
+    B(2.54, 0.12, 6.74, 0, 0.88, -1.04, TRIM),
+    B(2.54, 0.08, 6.74, 0, 3.66, -1.04, '#d8dce2'),
+    B(1.06, 0.32, 8.6, 0, 0.78, -0.05, '#1d2024'),
+    B(0.5, 0.4, 1.3, 0.85, 0.84, 1.1, '#9aa1a9'), // fuel tank
+    B(2.38, 0.16, 0.14, 0, 0.72, -4.46, TRIM), // rear underrun bumper
+    B(0.08, 0.12, 3.8, 1.16, 0.84, 0.1, '#c8cdd4'), // side guards
+    B(0.08, 0.12, 3.8, -1.16, 0.84, 0.1, '#c8cdd4'),
+    ...wheels(1.0, [3.4, -2.15, -3.35], 0.48, 0.34),
   ]);
 }
 function headLightGeometry(type) {
   const t = TYPES[type],
     f = t.L / 2 + 0.02,
     x = t.W / 2 - 0.3;
-  const hy = type === 'truck' ? 1.1 : 0.75;
-  return mergeGeometries([B(0.38, 0.14, 0.05, x, hy, f, '#fff6dd'), B(0.38, 0.14, 0.05, -x, hy, f, '#fff6dd')]);
+  const hy = type === 'truck' ? 1.05 : type === 'van' ? 0.92 : 0.68;
+  return mergeGeometries([B(0.4, 0.14, 0.06, x, hy, f, '#fff6dd'), B(0.4, 0.14, 0.06, -x, hy, f, '#fff6dd')]);
 }
 function tailLightGeometry(type) {
   const t = TYPES[type],
     r = -t.L / 2 - 0.02,
     x = t.W / 2 - 0.3;
-  return mergeGeometries([B(0.3, 0.16, 0.05, x, 0.8, r, '#ff2015'), B(0.3, 0.16, 0.05, -x, 0.8, r, '#ff2015')]);
+  const ty = type === 'truck' ? 0.92 : type === 'van' ? 0.96 : 0.76;
+  const parts = [B(0.36, 0.15, 0.06, x, ty, r, '#ff2015'), B(0.36, 0.15, 0.06, -x, ty, r, '#ff2015')];
+  if (type === 'car') parts.push(B(0.56, 0.05, 0.05, 0, 0.94, r + 0.56, '#ff2a1e')); // high center brake bar
+  return mergeGeometries(parts);
 }
 
 export class Traffic {
@@ -99,7 +248,7 @@ export class Traffic {
     this.target = [14, 24, 34][quality];
     this.spawnTimer = 0;
     this.meshes = {};
-    const bodyMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.36, metalness: 0.28 });
     this.lightMat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
     for (const type in TYPES) {
       const body = new THREE.InstancedMesh(bodyGeometry(type), bodyMat, TYPES[type].max);

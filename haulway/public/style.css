@@ -34,7 +34,13 @@
   src: url(fonts/barlow-condensed-800-italic.woff2) format('woff2');
 }
 
+/* safe-area insets: the browser's own, or the ones the arcade player sends in (main.js) */
 :root {
+  --sa-t: max(env(safe-area-inset-top), var(--host-sa-t, 0px));
+  --sa-r: max(env(safe-area-inset-right), var(--host-sa-r, 0px));
+  --sa-b: max(env(safe-area-inset-bottom), var(--host-sa-b, 0px));
+  --sa-l: max(env(safe-area-inset-left), var(--host-sa-l, 0px));
+
   --asphalt: #2a2d31;
   --asphalt-2: #353a40;
   --cluster: rgba(24, 26, 29, 0.86);
@@ -66,12 +72,17 @@ html,
 body {
   margin: 0;
   height: 100%;
+  height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: #1b2633;
   color: var(--text);
   -webkit-user-select: none;
   user-select: none;
   touch-action: none;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
 }
 canvas#game {
   position: fixed;
@@ -157,8 +168,8 @@ kbd {
 /* the job, as the paper tag clipped to the dash */
 #jobCard {
   position: absolute;
-  left: 16px;
-  top: 16px;
+  left: calc(16px + var(--sa-l));
+  top: calc(16px + var(--sa-t));
   min-width: 250px;
   max-width: 320px;
   padding: 10px 14px 10px 22px;
@@ -216,8 +227,8 @@ kbd {
 
 #noJob {
   position: absolute;
-  left: 16px;
-  top: 16px;
+  left: calc(16px + var(--sa-l));
+  top: calc(16px + var(--sa-t));
   max-width: 300px;
   padding: 12px 16px;
   font-size: 15px;
@@ -242,8 +253,8 @@ kbd {
 
 #topRight {
   position: absolute;
-  right: 16px;
-  top: 16px;
+  right: calc(16px + var(--sa-r));
+  top: calc(16px + var(--sa-t));
   display: flex;
   gap: 8px;
   align-items: flex-start;
@@ -377,7 +388,7 @@ kbd {
 
 #toasts {
   position: absolute;
-  top: 16px;
+  top: calc(16px + var(--sa-t));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -428,8 +439,8 @@ kbd {
 
 #navBox {
   position: absolute;
-  left: 16px;
-  bottom: 16px;
+  left: calc(16px + var(--sa-l));
+  bottom: calc(16px + var(--sa-b));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -468,8 +479,8 @@ kbd {
 /* ---------- dashboard: the instrument cluster ---------- */
 #dash {
   position: absolute;
-  right: 16px;
-  bottom: 16px;
+  right: calc(16px + var(--sa-r));
+  bottom: calc(16px + var(--sa-b));
   padding: 12px 18px 12px 14px;
   display: flex;
   gap: 16px;
@@ -667,7 +678,7 @@ kbd {
 #prompt {
   position: absolute;
   left: 50%;
-  bottom: 140px;
+  bottom: calc(140px + var(--sa-b));
   transform: translateX(-50%);
   padding: 9px 16px 9px 10px;
   border-radius: 10px;
@@ -697,7 +708,7 @@ kbd {
 #rearcam {
   position: fixed;
   left: 50%;
-  bottom: 16px;
+  bottom: calc(16px + var(--sa-b));
   width: 340px;
   height: 190px;
   transform: translateX(-50%);
@@ -783,7 +794,7 @@ body:not(.touch) #rearcam:not(.hidden) ~ #hud #prompt {
   background: radial-gradient(ellipse at center, rgba(12, 18, 26, 0.5), rgba(6, 9, 14, 0.85));
   z-index: 10;
   overflow: auto;
-  padding: 16px;
+  padding: calc(16px + var(--sa-t)) calc(16px + var(--sa-r)) calc(16px + var(--sa-b)) calc(16px + var(--sa-l));
   animation: screenIn 0.22s ease-out;
 }
 .screen > * {
@@ -1255,8 +1266,8 @@ button:disabled:hover {
 }
 .map-ui {
   position: absolute;
-  right: 16px;
-  top: 16px;
+  right: calc(16px + var(--sa-r));
+  top: calc(16px + var(--sa-t));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1461,8 +1472,8 @@ button:disabled:hover {
 }
 #tWheelImg {
   position: absolute;
-  left: 28px;
-  bottom: 28px;
+  left: calc(24px + var(--sa-l));
+  bottom: calc(24px + var(--sa-b));
   width: 150px;
   height: 150px;
   opacity: 0.75;
@@ -1470,8 +1481,8 @@ button:disabled:hover {
 }
 #tPedals {
   position: absolute;
-  right: 18px;
-  bottom: 22px;
+  right: calc(16px + var(--sa-r));
+  bottom: calc(20px + var(--sa-b));
   display: flex;
   gap: 12px;
   align-items: flex-end;
@@ -1514,8 +1525,8 @@ button:disabled:hover {
 }
 #tButtons {
   position: absolute;
-  right: 230px;
-  bottom: 22px;
+  right: calc(226px + var(--sa-r));
+  bottom: calc(20px + var(--sa-b));
   display: flex;
   gap: 8px;
 }
@@ -1535,7 +1546,7 @@ button:disabled:hover {
 #tAct {
   position: absolute;
   left: 50%;
-  bottom: 120px;
+  bottom: calc(120px + var(--sa-b));
   transform: translateX(-50%);
   width: 76px;
   height: 76px;
@@ -1566,7 +1577,7 @@ body.touch #dash {
   right: 50%;
   transform: translateX(50%);
   bottom: auto;
-  top: 10px;
+  top: calc(10px + var(--sa-t));
   padding: 6px 12px;
   gap: 10px;
 }
@@ -1601,8 +1612,8 @@ body.touch .rpm .bar {
 }
 body.touch #topRight {
   right: auto;
-  left: 10px;
-  top: 10px;
+  left: calc(10px + var(--sa-l));
+  top: calc(10px + var(--sa-t));
 }
 body.touch #pauseBtn,
 body.touch .tr-sub,
@@ -1628,10 +1639,10 @@ body.touch .mdelta {
 }
 body.touch #jobCard,
 body.touch #noJob {
-  left: 10px;
-  top: 52px;
+  left: calc(10px + var(--sa-l));
+  top: calc(52px + var(--sa-t));
   min-width: 0;
-  max-width: min(240px, calc(50vw - 160px));
+  max-width: min(240px, calc(50vw - 140px - var(--sa-l)));
   font-size: 12px;
   padding-top: 7px;
   padding-bottom: 7px;
@@ -1651,7 +1662,7 @@ body.touch .jc-dmg {
   display: none;
 }
 body.touch #toasts {
-  top: 74px;
+  top: calc(74px + var(--sa-t));
 }
 body.touch .toast {
   font-size: 13px;
@@ -1662,9 +1673,9 @@ body.touch .toast.bad {
 }
 body.touch #navBox {
   left: auto;
-  right: 10px;
+  right: calc(10px + var(--sa-r));
   bottom: auto;
-  top: 10px;
+  top: calc(10px + var(--sa-t));
   flex-direction: column-reverse;
   align-items: flex-end;
 }
@@ -1687,14 +1698,14 @@ body.touch #navText {
   font-size: 12px;
 }
 body.touch #prompt {
-  bottom: 210px;
+  bottom: calc(210px + var(--sa-b));
   font-size: 14px;
 }
 body.touch #rearcam {
   width: 220px;
   height: 124px;
   bottom: auto;
-  top: 70px;
+  top: calc(86px + var(--sa-t));
 }
 
 @media (max-width: 700px) {
@@ -1717,7 +1728,7 @@ body.touch #rearcam {
 /* short screens (a phone on its side): compact signs and pedals so nothing collides */
 @media (max-height: 500px) {
   .screen {
-    padding: 10px;
+    padding: calc(10px + var(--sa-t)) calc(10px + var(--sa-r)) calc(10px + var(--sa-b)) calc(10px + var(--sa-l));
   }
   .sign.hung {
     width: min(560px, 100%);
@@ -1811,55 +1822,76 @@ body.touch #rearcam {
     width: 80px;
   }
   body.touch #tButtons {
-    right: 200px;
-    bottom: 14px;
+    right: calc(194px + var(--sa-r));
+    bottom: calc(14px + var(--sa-b));
+    gap: 6px;
   }
   body.touch #tButtons button {
-    width: 42px;
-    height: 42px;
-    font-size: 18px;
+    width: 40px;
+    height: 40px;
+    font-size: 17px;
   }
   body.touch #tWheelImg {
-    width: 124px;
-    height: 124px;
-    left: 20px;
-    bottom: 20px;
+    width: 120px;
+    height: 120px;
+    left: calc(18px + var(--sa-l));
+    bottom: calc(18px + var(--sa-b));
   }
   body.touch #prompt {
-    bottom: 70px;
-    max-width: calc(100vw - 420px);
+    bottom: calc(68px + var(--sa-b));
+    max-width: calc(100vw - 390px - var(--sa-l) - var(--sa-r));
     white-space: normal;
   }
   body.touch #tAct {
-    bottom: 130px;
-    width: 64px;
-    height: 64px;
-    font-size: 26px;
+    bottom: calc(128px + var(--sa-b));
+    width: 62px;
+    height: 62px;
+    font-size: 25px;
+  }
+  body.touch #mini {
+    width: 104px;
+    height: 104px;
+  }
+}
+@media (max-width: 740px) and (max-height: 500px) {
+  body.touch #tButtons {
+    right: calc(182px + var(--sa-r));
+    gap: 4px;
+  }
+  body.touch #tButtons button {
+    width: 36px;
+    height: 36px;
+    font-size: 15px;
+    border-radius: 10px;
+  }
+  body.touch #tWheelImg {
+    width: 112px;
+    height: 112px;
   }
 }
 
 /* phone held upright: cluster across the top, money and job on the left, map and buttons on the right */
 @media (orientation: portrait) {
   body.touch #dash {
-    left: 10px;
-    right: 10px;
+    left: calc(10px + var(--sa-l));
+    right: calc(10px + var(--sa-r));
     transform: none;
-    top: 10px;
+    top: calc(10px + var(--sa-t));
     justify-content: center;
   }
   body.touch #dash .d-left #cruiseInd {
     display: none;
   }
   body.touch #topRight {
-    top: 86px;
+    top: calc(86px + var(--sa-t));
   }
   body.touch #jobCard,
   body.touch #noJob {
-    top: 128px;
-    max-width: calc(100vw - 160px);
+    top: calc(128px + var(--sa-t));
+    max-width: calc(100vw - 160px - var(--sa-l) - var(--sa-r));
   }
   body.touch #navBox {
-    top: 86px;
+    top: calc(86px + var(--sa-t));
     flex-direction: column;
   }
   body.touch #navInstr {
@@ -1867,7 +1899,7 @@ body.touch #rearcam {
   }
   body.touch #toasts {
     top: auto;
-    bottom: 300px;
+    bottom: calc(300px + var(--sa-b));
     width: 92vw;
   }
   body.touch .toast {
@@ -1875,9 +1907,9 @@ body.touch #rearcam {
     text-align: center;
   }
   body.touch #tButtons {
-    right: 10px;
+    right: calc(10px + var(--sa-r));
     left: auto;
-    bottom: 200px;
+    bottom: calc(200px + var(--sa-b));
     flex-direction: column;
     gap: 6px;
   }
@@ -1889,17 +1921,17 @@ body.touch #rearcam {
     width: 78px;
   }
   body.touch #prompt {
-    bottom: 250px;
+    bottom: calc(250px + var(--sa-b));
     font-size: 14px;
     white-space: normal;
-    max-width: calc(100vw - 140px);
+    max-width: calc(100vw - 140px - var(--sa-l) - var(--sa-r));
   }
   body.touch #tAct {
-    bottom: 170px;
+    bottom: calc(170px + var(--sa-b));
   }
   body.touch #rearcam {
     top: auto;
-    bottom: 330px;
+    bottom: calc(330px + var(--sa-b));
   }
 }
 
