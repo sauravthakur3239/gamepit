@@ -14,6 +14,10 @@
     <meta name="apple-mobile-web-app-title" content="Arcade" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="preconnect" href="https://jetstrike.gamepit.workers.dev" crossorigin />
+    <link rel="preconnect" href="https://throttlebrawl.gamepit.workers.dev" crossorigin />
+    <link rel="preconnect" href="https://ricochet.gamepit.workers.dev" crossorigin />
+    <link rel="preconnect" href="https://haulway.gamepit.workers.dev" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bungee&family=Press+Start+2P&display=swap" />
     <style>
       :root {
@@ -28,6 +32,8 @@
       body {
         margin: 0;
         height: 100%;
+        height: 100vh;
+        height: 100dvh;
         background: #000;
         color: #fff;
         overflow: hidden;
@@ -72,14 +78,42 @@
         place-items: center;
         text-align: center;
         padding: 24px;
-        background: radial-gradient(80% 60% at 50% 40%, color-mix(in srgb, var(--accent) 22%, #120826), #000 75%);
+        overflow: hidden;
+        background: radial-gradient(80% 60% at 50% 40%, color-mix(in srgb, var(--accent) 24%, #0b0a18), #000 78%);
         transition:
-          opacity 0.6s,
-          visibility 0.6s;
+          opacity 0.42s ease,
+          visibility 0.42s ease;
+      }
+      .loader-bg {
+        position: absolute;
+        inset: -24px;
+        background-size: cover;
+        background-position: center;
+        filter: blur(22px) saturate(1.15) brightness(0.32);
+        transform: scale(1.06);
+        opacity: 0;
+        transition: opacity 0.6s ease;
+      }
+      .loader-bg.ready {
+        opacity: 1;
+      }
+      .loader-scan {
+        position: absolute;
+        inset: 0;
+        background:
+          repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.03) 0 1px, transparent 1px 4px),
+          radial-gradient(70% 55% at 50% 42%, transparent, rgba(0, 0, 0, 0.78));
+        pointer-events: none;
+      }
+      .loader-card {
+        position: relative;
+        z-index: 1;
+        width: min(480px, 92vw);
       }
       .loader.done {
         opacity: 0;
         visibility: hidden;
+        pointer-events: none;
       }
       .loader h1 {
         margin: 14px 0 22px;
@@ -121,12 +155,24 @@
         height: 100%;
         width: 0;
         background: repeating-linear-gradient(90deg, var(--accent) 0 9px, transparent 9px 12px);
-        animation: fill 2.4s steps(16) forwards;
+      }
+      .bar.loading i {
+        animation: fill 2.2s steps(16) forwards;
+      }
+      .bar.done i {
+        width: 100%;
       }
       @keyframes fill {
         to {
-          width: 94%;
+          width: 92%;
         }
+      }
+      .load-pitch {
+        margin: 18px auto 0;
+        max-width: 380px;
+        font-size: 14px;
+        line-height: 1.45;
+        color: #d7d2e8;
       }
       .tip {
         margin-top: 22px;
@@ -139,8 +185,15 @@
         font-size: 15px;
         color: #ffb3c8;
       }
-      .err a {
+      .err a,
+      .err button {
         color: #fff;
+        font: inherit;
+        background: none;
+        border: 0;
+        text-decoration: underline;
+        cursor: pointer;
+        padding: 0 4px;
       }
 
       /* small draggable menu button: tap opens the menu, drag moves it out of the way */
@@ -191,25 +244,10 @@
         z-index: 20;
         display: grid;
         place-items: center;
-        background: rgba(5, 3, 10, 0.72);
+        background: rgba(5, 3, 10, 0.82);
         -webkit-backdrop-filter: blur(10px);
         backdrop-filter: blur(10px);
         animation: fade 0.2s ease-out;
-      }
-      @keyframes fade {
-        from {
-          opacity: 0;
-        }
-      }
-      .menu-box {
-        width: min(320px, 86vw);
-        padding: 26px 22px;
-        border-radius: 20px;
-        background: #130b24;
-        border: 2px solid var(--accent);
-        text-align: center;
-        box-shadow: 0 0 50px color-mix(in srgb, var(--accent) 45%, transparent);
-        animation: pop 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
       }
       @keyframes pop {
         from {
@@ -217,17 +255,118 @@
           opacity: 0;
         }
       }
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+      }
+      .menu-box {
+        width: min(360px, 90vw);
+        max-height: calc(100dvh - 24px);
+        overflow-y: auto;
+        padding: 22px 20px;
+        border-radius: 20px;
+        background: rgba(15, 13, 28, 0.94);
+        border: 1.5px solid color-mix(in srgb, var(--accent) 75%, rgba(255, 255, 255, 0.2));
+        text-align: center;
+        box-shadow: 0 0 50px color-mix(in srgb, var(--accent) 35%, transparent);
+        animation: pop 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
+      }
+      .switch-label {
+        margin: 16px 0 8px;
+        font-family: var(--pixel);
+        font-size: 9px;
+        letter-spacing: 1px;
+        color: #a397bd;
+      }
+      .switch-grid {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      .switch-item {
+        position: relative;
+        display: flex;
+        align-items: flex-end;
+        gap: 6px;
+        height: 60px;
+        padding: 7px 9px;
+        overflow: hidden;
+        border-radius: 10px;
+        border: 1.5px solid rgba(255, 255, 255, 0.16);
+        background: #0a0914;
+        color: #fff;
+        font:
+          700 12px/1.15 system-ui,
+          sans-serif;
+        text-decoration: none;
+        text-align: left;
+        transition:
+          transform 0.18s ease,
+          border-color 0.2s;
+      }
+      .switch-item img {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        opacity: 0.6;
+        transition:
+          opacity 0.2s,
+          transform 0.3s;
+      }
+      .switch-item::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(180deg, rgba(10, 9, 20, 0.15) 0%, rgba(10, 9, 20, 0.88) 100%);
+        pointer-events: none;
+      }
+      .switch-item-label {
+        position: relative;
+        z-index: 1;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        text-shadow: 0 1px 4px #000;
+      }
+      .switch-item-label::before {
+        content: '';
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex: none;
+        background: var(--item-accent, var(--accent));
+        box-shadow: 0 0 8px var(--item-accent, var(--accent));
+      }
+      .switch-item:hover img,
+      .switch-item:focus-visible img {
+        opacity: 0.85;
+        transform: scale(1.06);
+      }
+      .switch-item.active {
+        border-color: var(--item-accent, var(--accent));
+        box-shadow: 0 0 0 1px var(--item-accent, var(--accent));
+      }
+      .switch-item.active img {
+        opacity: 0.82;
+      }
       .menu-box h2 {
-        margin: 6px 0 20px;
+        margin: 6px 0 18px;
         font-family: Bungee, Impact, sans-serif;
         font-weight: 400;
         font-size: 28px;
       }
+      .menu-cols {
+        display: block;
+      }
       .menu-box .opt {
         display: block;
         width: 100%;
-        margin: 10px 0;
-        padding: 15px;
+        margin: 9px 0;
+        padding: 14px;
         border-radius: 12px;
         border: 2px solid rgba(255, 255, 255, 0.18);
         background: rgba(255, 255, 255, 0.05);
@@ -246,20 +385,100 @@
       .menu-box .opt:active {
         transform: scale(0.97);
       }
+      .menu-box .opt-row {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        margin: 9px 0;
+      }
+      .menu-box .opt-row .opt {
+        margin: 0;
+        padding: 10px 6px;
+        font-size: 8.5px;
+        letter-spacing: 0.2px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .menu-box .opt.sub {
+        padding: 10px;
+        font-size: 9.5px;
+        opacity: 0.9;
+      }
       .menu-box .note {
-        margin: 14px 0 0;
+        margin: 12px 0 0;
         font-size: 12px;
         color: #a397bd;
+      }
+      @media (max-height: 480px) {
+        .menu-box {
+          width: min(680px, 95vw);
+          padding: 14px 18px;
+          overflow-y: auto;
+        }
+        .menu-box > .px {
+          font-size: 9px;
+          margin: 0;
+        }
+        .menu-box h2 {
+          font-size: 20px;
+          margin: 4px 0 10px;
+        }
+        .menu-cols {
+          display: grid;
+          grid-template-columns: 1fr 1.12fr;
+          gap: 16px;
+          align-items: start;
+          text-align: left;
+        }
+        .menu-actions .opt {
+          margin: 0 0 7px;
+          padding: 10px 10px;
+          font-size: 9.5px;
+          letter-spacing: 0.4px;
+          text-align: center;
+        }
+        .menu-actions .opt-row {
+          margin: 0 0 7px;
+        }
+        .menu-actions .opt-row .opt {
+          margin: 0;
+          padding: 9px 4px;
+          font-size: 8px;
+          letter-spacing: 0;
+        }
+        .menu-actions .opt.sub {
+          padding: 9px 8px;
+          font-size: 8.5px;
+        }
+        .menu-switch .switch-label {
+          margin: 0 0 8px;
+          text-align: left;
+        }
+        .menu-switch .switch-grid {
+          margin: 0;
+          gap: 8px;
+        }
+        .menu-switch .switch-item {
+          height: 78px;
+        }
+        .menu-box .note {
+          margin: 8px 0 0;
+          font-size: 11px;
+        }
       }
     </style>
   </head>
   <body>
     <div class="loader" id="loader">
-      <div>
+      <div class="loader-bg" id="loaderBg" aria-hidden="true"></div>
+      <div class="loader-scan" aria-hidden="true"></div>
+      <div class="loader-card">
         <p class="px blink">NOW LOADING</p>
         <h1 id="gTitle">ARCADE</h1>
-        <div class="bar" aria-hidden="true"><i></i></div>
-        <p class="px tip">TIP: TAP ☰ ANY TIME FOR THE MENU<br />DRAG IT IF IT'S IN THE WAY</p>
+        <div class="bar loading" id="loadBar" aria-hidden="true"><i></i></div>
+        <p class="load-pitch" id="gPitch"></p>
+        <p class="px tip">TIP: TAP ☰ ANY TIME FOR MENU<br />OR SWITCH GAMES IN-PLACE</p>
         <p class="err" id="err" hidden></p>
       </div>
     </div>
@@ -287,9 +506,22 @@
       <div class="menu-box">
         <p class="px">GAME MENU</p>
         <h2 id="menuTitle">PAUSED?</h2>
-        <button class="opt main" id="resume" type="button">▶ BACK TO GAME</button>
-        <button class="opt" id="restart" type="button">↻ RESTART GAME</button>
-        <a class="opt" id="exit" href="/">◀ EXIT TO ARCADE</a>
+        <div class="menu-cols">
+          <div class="menu-actions">
+            <button class="opt main" id="resume" type="button">▶ BACK TO GAME</button>
+            <button class="opt" id="restart" type="button">↻ RESTART GAME</button>
+            <div class="opt-row">
+              <button class="opt sub" id="fsBtn" type="button" hidden>⛶ FULLSCREEN</button>
+              <button class="opt sub" id="shareBtn" type="button">⤴ COPY LINK</button>
+            </div>
+            <a class="opt sub" id="openTab" href="/" target="_blank" rel="noopener">↗ OPEN FULL TAB</a>
+            <a class="opt" id="exit" href="/">◀ EXIT TO ARCADE</a>
+          </div>
+          <div class="menu-switch">
+            <p class="switch-label" id="switchLabel" hidden>SWITCH GAME</p>
+            <div class="switch-grid" id="switchGrid" hidden></div>
+          </div>
+        </div>
         <p class="note">The game keeps running behind this menu.</p>
       </div>
     </div>

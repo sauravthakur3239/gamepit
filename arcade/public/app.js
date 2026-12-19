@@ -28,23 +28,17 @@ const safeUrl = (u) => {
     return '#';
   }
 };
-const joinUrl = (g, code) => {
-  const u = new URL(safeUrl(g.url));
-  u.searchParams.set(g.joinParam || 'room', code);
-  return u.href;
-};
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const isNew = (g) => g.added && Date.now() - Date.parse(g.added) < 30 * 864e5;
-// Opened from the home-screen icon? Then games load in /play (fullscreen inside the app):
-// a link to another site would open in a browser sheet with a toolbar instead.
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-const playUrl = (g) => (standalone ? `/play?g=${encodeURIComponent(g.id)}` : safeUrl(g.url));
-const joinLink = (g, code) =>
-  standalone ? `/play?g=${encodeURIComponent(g.id)}&room=${encodeURIComponent(code)}` : joinUrl(g, code);
+// Every game opens through the unified full-bleed /play player on both desktop, mobile, and installed app.
+const playUrl = (g) => `/play?g=${encodeURIComponent(g.id)}`;
+const joinLink = (g, code) => `/play?g=${encodeURIComponent(g.id)}&room=${encodeURIComponent(code)}`;
 const accent = (g) => (/^#[0-9a-f]{3,8}$/i.test(g.accent || '') ? g.accent : '#ffc83d');
 
 function logoParts(g) {
-  if (Array.isArray(g.logo) && g.logo.length === 2) return [g.logo[0], el('b', {}, g.logo[1])];
+  if (Array.isArray(g.logo) && g.logo.length === 2)
+    return [g.logo[0], document.createElement('wbr'), el('b', {}, g.logo[1])];
   return g.title;
 }
 function tags(g, max = 3) {
@@ -67,18 +61,53 @@ function liveLine(g) {
 // or straight away when you hover / focus / tap one of the tiles along its bottom edge.
 const hero = { games: [], i: 0, timer: 0, paused: false };
 
+function preconnectGames() {
+  const seen = new Set(
+    [...document.head.querySelectorAll('link[rel="preconnect"]')].map((l) => {
+      try {
+        return new URL(l.href).origin;
+      } catch {
+        return '';
+      }
+    }),
+  );
+  for (const g of catalog.games || []) {
+    try {
+      const origin = new URL(safeUrl(g.url)).origin;
+      if (origin === location.origin || seen.has(origin)) continue;
+      seen.add(origin);
+      document.head.append(el('link', { rel: 'preconnect', href: origin, crossorigin: '' }));
+    } catch {
+      /* ignore malformed URL */
+    }
+  }
+}
+
 function renderHero() {
   const featured = catalog.games.find((g) => g.featured);
   hero.games = [featured, ...catalog.games.filter((g) => g !== featured)].filter((g) => g?.images?.length);
   $('heroBg').replaceChildren(
-    ...hero.games.map((g) => el('div.slide', {}, el('img', { src: g.images[0], alt: '', loading: 'eager' }))),
+    ...hero.games.map((g, i) =>
+      el(
+        'div.slide',
+        {},
+        el('img', {
+          src: g.images[0],
+          alt: '',
+          loading: i === 0 ? 'eager' : 'lazy',
+          decoding: 'async',
+          fetchpriority: i === 0 ? 'high' : 'low',
+        }),
+      ),
+    ),
   );
   $('heroTiles').replaceChildren(
     ...hero.games.map((g, i) => {
       const b = el(
         'button.tile',
-        { type: 'button', style: `--accent:${accent(g)}`, 'aria-label': `Show ${g.title}` },
-        el('img', { src: g.images[1] || g.images[0], alt: '' }),
+        { type: 'button', 'data-id': g.id, style: `--accent:${accent(g)}`, 'aria-label': `Show ${g.title}` },
+        el('img', { src: g.images[1] || g.images[0], alt: '', decoding: 'async' }),
+        el('span.tile-live', { hidden: true }, el('span.dot'), el('span.cnt')),
         el('span.tile-name', {}, g.title),
         el('span.tile-bar', { 'aria-hidden': 'true' }, el('i')),
       );
@@ -89,25 +118,92 @@ function renderHero() {
       return b;
     }),
   );
+  const heroEl = $('hero');
   const tiles = $('heroTiles');
   tiles.addEventListener('pointerenter', () => pauseHero(true));
   tiles.addEventListener('pointerleave', () => pauseHero(false));
-  showHero(0);
+  // Swipe left/right across the banner on phones
+  let swipeX = null;
+  heroEl.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (e.target.closest('a, button')) return;
+      swipeX = e.clientX;
+    },
+    { passive: true },
+  );
+  heroEl.addEventListener(
+    'pointerup',
+    (e) => {
+      if (swipeX === null) return;
+      const dx = e.clientX - swipeX;
+      swipeX = null;
+      if (Math.abs(dx) < 50 || hero.games.length < 2) return;
+      showHero((hero.i + (dx < 0 ? 1 : -1) + hero.games.length) % hero.games.length);
+    },
+    { passive: true },
+  );
+  heroEl.addEventListener('pointercancel', () => (swipeX = null));
+  addEventListener('keydown', (e) => {
+    if (e.target.closest('input, textarea, select') || hero.games.length < 2) return;
+    if (e.key === 'ArrowRight') showHero((hero.i + 1) % hero.games.length);
+    else if (e.key === 'ArrowLeft') showHero((hero.i - 1 + hero.games.length) % hero.games.length);
+  });
+  showHero(0, 'first');
+}
+
+function updateTileBadges() {
+  for (const b of $('heroTiles').children) {
+    const id = b.dataset.id;
+    const n = live[id]?.playing || 0;
+    const pill = b.querySelector('.tile-live');
+    if (!pill) continue;
+    pill.hidden = n <= 0;
+    if (n > 0) pill.querySelector('.cnt').textContent = String(n);
+  }
 }
 
 function heroContent(g) {
   const L = live[g.id];
   const best = (L?.rooms || []).filter((r) => r.humans > 0).sort((a, b) => b.humans - a.humans)[0];
+  const idx = hero.games.indexOf(g) + 1;
+  const nav =
+    hero.games.length > 1
+      ? el(
+          'div.hero-nav',
+          {},
+          el('span', {}, `${String(idx).padStart(2, '0')} / ${String(hero.games.length).padStart(2, '0')}`),
+          el('button', { type: 'button', 'aria-label': 'Previous game', onclick: undefined }, '‹'),
+          el('button', { type: 'button', 'aria-label': 'Next game', onclick: undefined }, '›'),
+        )
+      : null;
+  if (nav) {
+    const [prevBtn, nextBtn] = nav.querySelectorAll('button');
+    prevBtn.onclick = () => showHero((hero.i - 1 + hero.games.length) % hero.games.length);
+    nextBtn.onclick = () => showHero((hero.i + 1) % hero.games.length);
+  }
   return [
     el(
-      'p.eyebrow',
+      'div.hero-meta-row',
       {},
-      g.featured ? '★ Featured' : 'Now showing',
-      isNew(g) ? el('span.new', {}, 'NEW') : null,
-      g.players ? el('span.sep', {}, g.players) : null,
+      el(
+        'p.eyebrow',
+        {},
+        g.featured ? '★ Featured' : 'Now showing',
+        isNew(g) ? el('span.new', {}, 'NEW') : null,
+        g.players ? el('span.sep', {}, g.players) : null,
+      ),
+      nav,
     ),
     el('h2.hero-title', {}, logoParts(g)),
     el('p.hero-desc', {}, g.description || g.pitch),
+    g.tags?.length
+      ? el(
+          'div.meta.hero-tags',
+          {},
+          g.tags.slice(0, 3).map((t) => el('span.tag', {}, t)),
+        )
+      : null,
     el(
       'div.actions',
       {},
@@ -126,19 +222,20 @@ function showHero(i, animate = true) {
   if (!g) return;
   const changed = i !== hero.i || animate === 'first';
   hero.i = i;
-  $('hero').style.setProperty('--accent', accent(g));
+  const color = accent(g);
+  document.documentElement.style.setProperty('--accent', color);
+  $('hero').style.setProperty('--accent', color);
   [...$('heroBg').children].forEach((s, k) => s.classList.toggle('on', k === i));
   [...$('heroTiles').children].forEach((t, k) => {
     t.classList.toggle('on', k === i);
     t.setAttribute('aria-pressed', String(k === i));
   });
   const box = $('heroContent');
+  box.replaceChildren(...heroContent(g));
   if (changed || !box.childElementCount) {
     box.classList.remove('enter');
-    void box.offsetWidth; // restart the slide-in animation
-    box.classList.add('enter');
+    requestAnimationFrame(() => box.classList.add('enter'));
   }
-  box.replaceChildren(...heroContent(g));
   restartBar();
   schedule();
 }
@@ -147,8 +244,9 @@ function restartBar() {
   const bar = $('heroTiles').querySelector('.tile.on .tile-bar i');
   if (!bar) return;
   bar.style.animation = 'none';
-  void bar.offsetWidth;
-  bar.style.animation = '';
+  requestAnimationFrame(() => {
+    bar.style.animation = '';
+  });
 }
 function schedule() {
   clearTimeout(hero.timer);
@@ -220,13 +318,16 @@ function renderChips() {
 // Hover (or keyboard focus) on a card flips through its screenshots; leaving puts the first one back.
 function slideshow(card, frame, ms = 1100) {
   const imgs = [...frame.querySelectorAll('img')];
+  const dots = [...frame.querySelectorAll('.thumb-dots i')];
   if (imgs.length < 2) return;
   let i = 0,
     timer = 0;
   const show = (n) => {
     imgs[i].classList.remove('on');
+    if (dots[i]) dots[i].classList.remove('on');
     i = n;
     imgs[i].classList.add('on');
+    if (dots[i]) dots[i].classList.add('on');
   };
   const start = () => {
     if (timer || reduced) return;
@@ -244,37 +345,66 @@ function slideshow(card, frame, ms = 1100) {
   card.addEventListener('focusout', stop);
 }
 
+const finePointer = matchMedia('(hover: hover) and (pointer: fine)').matches;
+function attachTilt(card) {
+  if (!finePointer || reduced) return;
+  card.addEventListener('pointermove', (e) => {
+    const r = card.getBoundingClientRect();
+    const px = (e.clientX - r.left) / r.width;
+    const py = (e.clientY - r.top) / r.height;
+    card.style.setProperty('--mx', `${(px * 100).toFixed(1)}%`);
+    card.style.setProperty('--my', `${(py * 100).toFixed(1)}%`);
+    card.style.setProperty('--rx', `${((0.5 - py) * 7).toFixed(2)}deg`);
+    card.style.setProperty('--ry', `${((px - 0.5) * 7).toFixed(2)}deg`);
+  });
+  card.addEventListener('pointerleave', () => {
+    card.style.removeProperty('--mx');
+    card.style.removeProperty('--my');
+    card.style.removeProperty('--rx');
+    card.style.removeProperty('--ry');
+  });
+}
+
 function renderGrid() {
   const games = catalog.games.filter((g) => filter === 'All' || (g.tags || []).includes(filter));
   const cards = games.map((g) => {
     const L = live[g.id];
+    const imgs = (g.images || []).slice(0, 3);
     const card = el(
       'article.card',
-      { style: `--accent:${accent(g)}` },
+      { 'data-id': g.id, style: `--accent:${accent(g)}` },
       el(
         'div.thumb',
         {},
-        (g.images || [])
-          .slice(0, 3)
-          .map((src, i) => el('img', { src, alt: '', class: i ? '' : 'on', loading: i ? 'lazy' : 'eager' })),
+        imgs.map((src, i) =>
+          el('img', { src, alt: '', class: i ? '' : 'on', loading: i ? 'lazy' : 'eager', decoding: 'async' }),
+        ),
+        imgs.length > 1
+          ? el(
+              'span.thumb-dots',
+              { 'aria-hidden': 'true' },
+              imgs.map((_, i) => el(i === 0 ? 'i.on' : 'i')),
+            )
+          : null,
         el('span.play-orb', { 'aria-hidden': 'true' }, '▶'),
-        L && L.playing > 0 ? el('span.badge', {}, el('span.dot'), `${L.playing} playing`) : null,
+        L && L.playing > 0 ? el('span.badge.live-badge', {}, el('span.dot'), `${L.playing} playing`) : null,
         isNew(g) ? el('span.badge.new', {}, 'NEW') : null,
       ),
       el(
         'div.card-body',
         {},
-        el('h3', {}, g.title),
+        el('div.card-head', {}, el('h3', {}, g.title), g.players ? el('span.card-players', {}, g.players) : null),
         el('p', {}, g.pitch),
         el(
           'div.row',
           {},
-          tags(g, 2),
+          tags(g, 3),
           el('a.btn.sm.stretch', { href: playUrl(g), 'aria-label': `Play ${g.title}` }, 'Play'),
         ),
       ),
     );
     slideshow(card, card.querySelector('.thumb'));
+    attachTilt(card);
     return card;
   });
   for (let i = 0; i < (filter === 'All' ? catalog.comingSoon || 0 : 0); i++) {
@@ -283,8 +413,12 @@ function renderGrid() {
         'article.card.soon',
         {},
         el('div.soon-icon', { 'aria-hidden': 'true' }, '?'),
-        el('h3', {}, 'Next game coming soon'),
-        el('p', {}, 'Something new is being built.'),
+        el(
+          'div.soon-copy',
+          {},
+          el('h3', {}, 'Next game coming soon'),
+          el('p', {}, 'Something new is being built in the workshop.'),
+        ),
       ),
     );
   }
@@ -326,6 +460,26 @@ function renderHud() {
     .classList.toggle('idle', total === 0);
 }
 
+function updateGridBadges() {
+  for (const card of $('grid').children) {
+    const id = card.dataset.id;
+    if (!id) continue;
+    const thumb = card.querySelector('.thumb');
+    if (!thumb) continue;
+    const n = live[id]?.playing || 0;
+    let badge = thumb.querySelector('.badge.live-badge');
+    if (n > 0) {
+      if (!badge) {
+        badge = el('span.badge.live-badge', {}, el('span.dot'), '');
+        thumb.append(badge);
+      }
+      badge.lastChild.textContent = `${n} playing`;
+    } else if (badge) {
+      badge.remove();
+    }
+  }
+}
+
 async function refreshLive() {
   if (document.hidden) return;
   try {
@@ -335,11 +489,12 @@ async function refreshLive() {
     const next = data.games || {};
     if (JSON.stringify(next) === JSON.stringify(live)) return; // nothing changed: leave the page alone
     live = next;
-    // refresh the numbers without replaying the slide-in (that only runs when the game changes)
+    // refresh the numbers in place without tearing down active slideshows or replaying slide-ins
     $('heroContent').classList.remove('enter');
     $('heroContent').replaceChildren(...heroContent(hero.games[hero.i]));
+    updateTileBadges();
     renderRooms();
-    renderGrid();
+    updateGridBadges();
     renderHud();
   } catch (err) {
     console.warn('live status unavailable', err);
@@ -412,20 +567,49 @@ function setupInstall() {
   }
 }
 
+function renderResume() {
+  const pill = $('resumePill');
+  if (!pill || !catalog?.games?.length) return;
+  let recent = [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem('arcade.recent') || '[]');
+    if (Array.isArray(parsed)) recent = parsed;
+  } catch {
+    recent = [];
+  }
+  const g = recent.length ? catalog.games.find((x) => x.id === recent[0]) : null;
+  if (!g) {
+    pill.hidden = true;
+    return;
+  }
+  pill.href = playUrl(g);
+  pill.style.setProperty('--accent', accent(g));
+  $('resumeText').textContent = `Resume ${g.title}`;
+  pill.hidden = false;
+}
+
 async function start() {
   catalog = await (await fetch('/games.json', { cache: 'no-cache' })).json();
+  try {
+    sessionStorage.setItem('arcade.catalog', JSON.stringify({ at: Date.now(), catalog }));
+  } catch {
+    /* sessionStorage unavailable */
+  }
   const site = catalog.site || {};
   const title = site.title || 'ARCADE';
   $('siteTitle').textContent = title;
   $('introTitle').textContent = title;
   document.title = `${title} · free browser games`;
   $('footTag').textContent = site.tagline || '';
+  preconnectGames();
+  renderResume();
   renderHero();
   renderRooms();
   renderChips();
   renderGrid();
   renderHud();
   setupInstall();
+  addEventListener('pageshow', renderResume);
   // a screenshot that fails to load (flaky mobile connection) gets one more try before giving up
   addEventListener(
     'error',

@@ -24,6 +24,10 @@
     <meta name="apple-mobile-web-app-title" content="Arcade" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="preconnect" href="https://jetstrike.gamepit.workers.dev" crossorigin />
+    <link rel="preconnect" href="https://throttlebrawl.gamepit.workers.dev" crossorigin />
+    <link rel="preconnect" href="https://ricochet.gamepit.workers.dev" crossorigin />
+    <link rel="preconnect" href="https://haulway.gamepit.workers.dev" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" />
     <link rel="stylesheet" href="/style.css" />
   </head>
@@ -35,9 +39,14 @@
         <a class="brand" href="/" aria-label="Arcade home"
           ><span class="mark" aria-hidden="true"></span><span id="siteTitle">ARCADE</span></a
         >
-        <span class="online" id="livePill" hidden
-          ><span class="dot idle"></span><span id="liveText">0 online</span></span
-        >
+        <div class="top-right">
+          <a class="resume-pill" id="resumePill" hidden
+            ><span class="resume-dot" aria-hidden="true"></span><span id="resumeText"></span
+          ></a>
+          <span class="online" id="livePill" hidden
+            ><span class="dot idle"></span><span id="liveText">0 online</span></span
+          >
+        </div>
       </div>
     </header>
 

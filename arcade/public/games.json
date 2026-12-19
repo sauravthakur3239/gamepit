@@ -40,7 +40,8 @@
         "service": "THROTTLEBRAWL",
         "path": "/api/rooms"
       },
-      "joinParam": "room"
+      "joinParam": "room",
+      "fullBleed": true
     },
     {
       "id": "ricochet",
@@ -53,7 +54,8 @@
       "tags": ["Solo", "Puzzle", "Shooter", "Mobile"],
       "players": "1 player",
       "accent": "#7fe6ff",
-      "added": "2026-12-15"
+      "added": "2026-12-15",
+      "fullBleed": true
     },
     {
       "id": "haulway",
@@ -66,7 +68,8 @@
       "tags": ["Solo", "Driving", "Simulation", "Mobile", "Controller"],
       "players": "1 player",
       "accent": "#a3e635",
-      "added": "2026-12-15"
+      "added": "2026-12-15",
+      "fullBleed": true
     }
   ],
   "comingSoon": 1

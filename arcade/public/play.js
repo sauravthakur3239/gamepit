@@ -1,36 +1,139 @@
-// Fullscreen player for the installed app: /play?g=<game id>[&room=<code>]
-// The installed app (home-screen icon) can't open another site fullscreen: iPhone shows it in a
-// browser sheet with a toolbar. So the game is loaded in a full-window frame on this page instead.
+// Unified full-bleed player: /play?g=<game id>[&room=<code>]
+// Keeps every game inside a single shell with instant switching, safe-area inset forwarding,
+// fullscreen toggle, share/copy link, and slow-load recovery.
 // Only games listed in games.json can be loaded here.
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const iframe = $('game'),
   loader = $('loader'),
+  loaderBg = $('loaderBg'),
+  loadBar = $('loadBar'),
   menu = $('menu'),
   btn = $('menuBtn');
-let gameUrl = '',
-  gameOrigin = '',
-  fullBleed = false;
+const CATALOG_CACHE_KEY = 'arcade.catalog';
+const RECENT_KEY = 'arcade.recent';
+const CATALOG_TTL_MS = 5 * 60 * 1000;
 
-function fail(msg) {
-  $('err').hidden = false;
-  $('err').replaceChildren(
-    msg,
-    ' ',
-    Object.assign(document.createElement('a'), { href: '/', textContent: 'Back to the arcade' }),
-  );
-  loader.querySelector('.bar').hidden = true;
+let catalog = null,
+  activeGame = null,
+  gameUrl = '',
+  gameOrigin = '',
+  fullBleed = false,
+  loadStart = 0,
+  slowTimer = 0,
+  loadingGame = false,
+  shareResetTimer = 0;
+
+const isSafeColor = (c) => /^#[0-9a-f]{3,8}$/i.test(c || '');
+
+function readCachedCatalog() {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(CATALOG_CACHE_KEY) || 'null');
+    if (raw && raw.catalog && Array.isArray(raw.catalog.games)) return raw;
+  } catch {
+    /* ignore corrupt cache */
+  }
+  return null;
 }
 
-async function start() {
-  let catalog;
+function saveCachedCatalog(cat) {
   try {
-    catalog = await (await fetch('/games.json', { cache: 'no-cache' })).json();
+    sessionStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify({ at: Date.now(), catalog: cat }));
   } catch {
-    return fail('Could not load the game list.');
+    /* sessionStorage unavailable */
   }
-  const g = (catalog.games || []).find((x) => x.id === params.get('g'));
-  if (!g) return fail('That game was not found.');
+}
+
+function recordRecent(id) {
+  if (!id) return;
+  try {
+    const prev = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+    const list = Array.isArray(prev) ? prev.filter((x) => typeof x === 'string' && x !== id) : [];
+    localStorage.setItem(RECENT_KEY, JSON.stringify([id, ...list].slice(0, 4)));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function fail(msg, directUrl = '') {
+  clearTimeout(slowTimer);
+  const err = $('err');
+  err.hidden = false;
+  const parts = [msg, ' '];
+  if (directUrl) {
+    const retry = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Retry' });
+    retry.onclick = () => launchGame(activeGame, params.get('room'));
+    parts.push(retry, ' · ');
+    parts.push(Object.assign(document.createElement('a'), { href: directUrl, textContent: 'Open directly' }), ' · ');
+  }
+  parts.push(Object.assign(document.createElement('a'), { href: '/', textContent: 'Back to Arcade' }));
+  err.replaceChildren(...parts);
+  loadBar.hidden = true;
+}
+
+function resetLoader(g) {
+  clearTimeout(slowTimer);
+  $('err').hidden = true;
+  loadBar.hidden = false;
+  loadBar.classList.remove('done', 'loading');
+  requestAnimationFrame(() => loadBar.classList.add('loading'));
+  loader.classList.remove('done');
+  $('gPitch').textContent = g?.pitch || '';
+  const art = g?.images?.[0] || '';
+  if (art) {
+    loaderBg.style.backgroundImage = `url("${art}")`;
+    loaderBg.classList.add('ready');
+  } else {
+    loaderBg.classList.remove('ready');
+  }
+  loadStart = Date.now();
+  loadingGame = true;
+  slowTimer = setTimeout(() => {
+    if (loadingGame) fail(`${g?.title || 'Game'} is taking longer than usual to load.`, gameUrl);
+  }, 10000);
+}
+
+function renderSwitcher() {
+  const games = catalog?.games || [];
+  if (games.length < 2) return;
+  $('switchLabel').hidden = false;
+  const grid = $('switchGrid');
+  grid.hidden = false;
+  grid.replaceChildren(
+    ...games.map((g) => {
+      const a = document.createElement('a');
+      a.className = 'switch-item' + (activeGame && g.id === activeGame.id ? ' active' : '');
+      a.href = `/play?g=${encodeURIComponent(g.id)}`;
+      if (isSafeColor(g.accent)) a.style.setProperty('--item-accent', g.accent);
+      if (g.images?.[0]) {
+        const img = document.createElement('img');
+        img.src = g.images[0];
+        img.alt = '';
+        img.loading = 'eager';
+        img.decoding = 'async';
+        a.append(img);
+      }
+      const label = document.createElement('span');
+      label.className = 'switch-item-label';
+      label.textContent = g.title;
+      a.append(label);
+      a.onclick = (e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+        e.preventDefault();
+        if (activeGame && g.id === activeGame.id) {
+          closeMenu();
+          return;
+        }
+        history.replaceState(null, '', a.href);
+        closeMenu();
+        launchGame(g, null);
+      };
+      return a;
+    }),
+  );
+}
+
+function launchGame(g, room) {
   let url;
   try {
     url = new URL(g.url);
@@ -38,38 +141,84 @@ async function start() {
     return fail('That game has a broken link.');
   }
   if (!/^https?:$/.test(url.protocol)) return fail('That game has a broken link.');
-  const room = params.get('room');
   if (room && /^[A-Za-z0-9_-]{1,16}$/.test(room)) url.searchParams.set(g.joinParam || 'room', room);
+
+  activeGame = g;
+  recordRecent(g.id);
   gameUrl = url.href;
   gameOrigin = url.origin;
-  // the game draws under the notch and home bar itself; it gets the inset sizes from sendInsets()
   fullBleed = g.fullBleed === true;
   document.documentElement.classList.toggle('full-bleed', fullBleed);
   snap();
 
-  if (/^#[0-9a-f]{3,8}$/i.test(g.accent || '')) document.documentElement.style.setProperty('--accent', g.accent);
+  const color = isSafeColor(g.accent) ? g.accent : '#ff2e88';
+  document.documentElement.style.setProperty('--accent', color);
   $('gTitle').textContent = g.title;
   document.title = `${g.title} · ARCADE`;
+  $('openTab').href = gameUrl;
+  renderSwitcher();
 
-  const shown = Date.now();
-  iframe.addEventListener('load', sendInsets); // every load: restart reloads the game
-  iframe.addEventListener(
-    'load',
-    () => {
-      setTimeout(
-        () => {
-          loader.classList.add('done');
-          iframe.focus();
-        },
-        Math.max(0, 900 - (Date.now() - shown)),
-      );
-    },
-    { once: true },
-  );
+  showButton(true);
+  resetLoader(g);
   iframe.src = gameUrl;
 }
 
-// ------------------------------------------------------------------ menu
+// Handles every load (initial launch, restart, and in-place game switching), ignoring about:blank.
+iframe.addEventListener('load', () => {
+  if (!loadingGame || !iframe.src || iframe.src === 'about:blank') return;
+  loadingGame = false;
+  clearTimeout(slowTimer);
+  showButton(true);
+  sendInsets();
+  setTimeout(sendInsets, 250);
+  loadBar.classList.remove('loading');
+  loadBar.classList.add('done');
+  const wait = Math.max(0, 350 - (Date.now() - loadStart));
+  setTimeout(() => {
+    loader.classList.add('done');
+    iframe.focus();
+  }, wait);
+});
+
+async function fetchCatalog() {
+  const res = await fetch('/games.json', { cache: 'no-cache' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const fresh = await res.json();
+  saveCachedCatalog(fresh);
+  return fresh;
+}
+
+async function start() {
+  const targetId = params.get('g');
+  const room = params.get('room');
+  const cached = readCachedCatalog();
+  const cachedGame = cached?.catalog?.games?.find((x) => x.id === targetId);
+
+  if (cachedGame) {
+    catalog = cached.catalog;
+    launchGame(cachedGame, room);
+    if (Date.now() - (cached.at || 0) > CATALOG_TTL_MS) {
+      fetchCatalog()
+        .then((fresh) => {
+          catalog = fresh;
+          renderSwitcher();
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+
+  try {
+    catalog = await fetchCatalog();
+  } catch {
+    return fail('Could not load the game list.');
+  }
+  const g = (catalog.games || []).find((x) => x.id === targetId);
+  if (!g) return fail('That game was not found.');
+  launchGame(g, room);
+}
+
+// ------------------------------------------------------------------ menu + quick actions
 function openMenu() {
   menu.hidden = false;
   $('resume').focus();
@@ -80,16 +229,15 @@ function closeMenu() {
 }
 $('resume').onclick = closeMenu;
 $('restart').onclick = () => {
-  if (!gameUrl) return;
-  loader.classList.remove('done');
+  if (!activeGame || !gameUrl) return;
+  closeMenu();
+  resetLoader(activeGame);
   iframe.src = 'about:blank';
   setTimeout(() => {
     iframe.src = gameUrl;
   }, 50);
-  closeMenu();
 };
 $('exit').onclick = (e) => {
-  // go back if we came from the arcade (keeps its scroll position), else load it
   if (document.referrer && new URL(document.referrer).origin === location.origin && history.length > 1) {
     e.preventDefault();
     history.back();
@@ -102,8 +250,90 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !menu.hidden) closeMenu();
 });
 
+// Fullscreen toggle
+const fsBtn = $('fsBtn');
+const fsSupported = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+function syncFsLabel() {
+  fsBtn.textContent = fsEl() ? '⛶ EXIT FULL' : '⛶ FULLSCREEN';
+}
+if (fsSupported) {
+  fsBtn.hidden = false;
+  syncFsLabel();
+  fsBtn.onclick = async () => {
+    try {
+      if (fsEl()) {
+        await (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
+      } else {
+        const el = document.documentElement;
+        await (el.requestFullscreen || el.webkitRequestFullscreen)?.call(el, { navigationUI: 'hide' });
+      }
+    } catch {
+      /* browser declined fullscreen */
+    }
+    syncFsLabel();
+  };
+  document.addEventListener('fullscreenchange', syncFsLabel);
+  document.addEventListener('webkitfullscreenchange', syncFsLabel);
+}
+
+// Share / copy link button
+const shareBtn = $('shareBtn');
+shareBtn.onclick = async () => {
+  const url = location.href;
+  const title = activeGame ? `${activeGame.title} · ARCADE` : 'ARCADE';
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  try {
+    if (coarse && navigator.share) {
+      await navigator.share({ title, url });
+      return;
+    }
+  } catch {
+    /* fall back to clipboard */
+  }
+  let copied;
+  try {
+    await navigator.clipboard.writeText(url);
+    copied = true;
+  } catch {
+    /* fallback copy for older contexts */
+    const ta = document.createElement('textarea');
+    ta.value = url;
+    ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+    document.body.append(ta);
+    ta.select();
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      copied = false;
+    }
+    ta.remove();
+  }
+  shareBtn.textContent = copied ? '✓ COPIED!' : 'COPY FAILED';
+  clearTimeout(shareResetTimer);
+  shareResetTimer = setTimeout(() => {
+    shareBtn.textContent = '⤴ COPY LINK';
+  }, 1800);
+};
+
+// ------------------------------------------------------------------ safe-area probe
+// Reading env(safe-area-inset-*) via computed padding works reliably across iOS & Android WebViews.
+const saProbe = document.createElement('div');
+saProbe.style.cssText =
+  'position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;' +
+  'padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+document.documentElement.append(saProbe);
+const insets = () => {
+  const cs = getComputedStyle(saProbe);
+  return {
+    t: parseFloat(cs.paddingTop) || 0,
+    r: parseFloat(cs.paddingRight) || 0,
+    b: parseFloat(cs.paddingBottom) || 0,
+    l: parseFloat(cs.paddingLeft) || 0,
+  };
+};
+
 // ------------------------------------------------------------------ draggable button
-// It snaps to the nearest left/right edge and remembers where you left it.
 const KEY = 'arcade.menuBtn';
 let pos = (() => {
   try {
@@ -112,13 +342,9 @@ let pos = (() => {
     return null;
   }
 })() || { side: 'left', y: 0.12 };
-function inset(name) {
-  return parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0;
-}
 function place(x, y) {
   btn.style.transform = `translate3d(${x}px, ${y}px, 0)`;
 }
-const insets = () => ({ t: inset('--sat'), r: inset('--sar'), b: inset('--sab'), l: inset('--sal') });
 function snap() {
   const m = 10,
     w = btn.offsetWidth,
@@ -128,8 +354,6 @@ function snap() {
   const minY = m + sa.t,
     maxY = innerHeight - h - m - sa.b;
   let y = Math.min(maxY, Math.max(minY, pos.y * innerHeight));
-  // a full-screen game on a phone held sideways: sit in the empty strip beside the notch, off the game's HUD,
-  // and stay out of the strip's middle, where the notch / Dynamic Island is
   if (fullBleed && strip >= w + 6) {
     const x = (strip - w) / 2;
     const notchTop = innerHeight * 0.3 - h,
@@ -140,10 +364,6 @@ function snap() {
   }
   place(pos.side === 'left' ? m + sa.l : innerWidth - w - m - sa.r, y);
 }
-// A game can offer to show the ☰ in its own HUD (JetStrike puts it in its touch button bar), since
-// the floating button can land on the game's controls. The game asks with 'arcade:menu-request',
-// then says while its own button is on screen ('arcade:menu-button', hidden) and asks to open the menu.
-// Only the loaded game's own window and origin are listened to.
 function showButton(on) {
   btn.style.display = on ? '' : 'none';
 }
@@ -154,23 +374,22 @@ addEventListener('message', (e) => {
   else if (type === 'arcade:menu-button') showButton(!e.data.hidden);
   else if (type === 'arcade:open-menu') openMenu();
 });
-iframe.addEventListener('load', () => showButton(true)); // a (re)loaded game starts without its own button
 
-// browsers don't reliably pass the notch sizes into a frame, so a full-screen game is told them
 function sendInsets() {
   if (fullBleed && gameOrigin && iframe.contentWindow)
     iframe.contentWindow.postMessage({ type: 'arcade:safe-area', ...insets() }, gameOrigin);
 }
-// read the safe-area sizes through custom properties (env() can't be read from JS directly)
-document.documentElement.style.cssText +=
-  ';--sat:env(safe-area-inset-top);--sar:env(safe-area-inset-right);--sab:env(safe-area-inset-bottom);--sal:env(safe-area-inset-left)';
-snap();
-addEventListener('resize', () => {
+const onViewport = () => {
   snap();
   sendInsets();
-});
+};
+snap();
+addEventListener('resize', onViewport);
+addEventListener('orientationchange', () => setTimeout(onViewport, 160));
+window.visualViewport?.addEventListener('resize', onViewport);
 
-let drag = null;
+let drag = null,
+  lastDragEnd = 0;
 btn.addEventListener('pointerdown', (e) => {
   btn.setPointerCapture(e.pointerId);
   const r = btn.getBoundingClientRect();
@@ -189,10 +408,8 @@ const end = (e) => {
   const moved = drag.moved;
   drag = null;
   btn.classList.remove('dragging');
-  if (!moved) {
-    if (e.type === 'pointerup') openMenu();
-    return;
-  }
+  if (!moved) return;
+  lastDragEnd = Date.now();
   pos = { side: e.clientX < innerWidth / 2 ? 'left' : 'right', y: (e.clientY - btn.offsetHeight / 2) / innerHeight };
   try {
     localStorage.setItem(KEY, JSON.stringify(pos));
@@ -204,11 +421,9 @@ const end = (e) => {
 };
 btn.addEventListener('pointerup', end);
 btn.addEventListener('pointercancel', end);
-btn.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' || e.key === ' ') {
-    e.preventDefault();
-    openMenu();
-  }
+btn.addEventListener('click', () => {
+  if (Date.now() - lastDragEnd < 250) return;
+  openMenu();
 });
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

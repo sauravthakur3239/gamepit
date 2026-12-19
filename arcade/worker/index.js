@@ -13,6 +13,7 @@ import catalog from '../public/games.json';
 const CACHE_MS = 10000; // one lookup per game per 10 s per Worker instance, however many visitors
 const TIMEOUT_MS = 3000;
 let cache = { at: 0, body: null };
+let inflight = null;
 
 async function lookup(game, env) {
   const src = game.live;
@@ -41,22 +42,28 @@ async function lookup(game, env) {
 
 async function live(env) {
   if (cache.body && Date.now() - cache.at < CACHE_MS) return cache.body;
-  const out = {};
-  await Promise.all(
-    catalog.games
-      .filter((g) => g.live)
-      .map(async (g) => {
-        try {
-          out[g.id] = await lookup(g, env);
-        } catch (err) {
-          console.error(`live lookup failed for ${g.id}:`, err.message);
-          out[g.id] = null;
-        }
-      }),
-  );
-  const body = JSON.stringify({ at: Date.now(), games: out });
-  cache = { at: Date.now(), body };
-  return body;
+  if (inflight) return inflight;
+  inflight = (async () => {
+    const out = {};
+    await Promise.all(
+      catalog.games
+        .filter((g) => g.live)
+        .map(async (g) => {
+          try {
+            out[g.id] = await lookup(g, env);
+          } catch (err) {
+            console.error(`live lookup failed for ${g.id}:`, err.message);
+            out[g.id] = null;
+          }
+        }),
+    );
+    const body = JSON.stringify({ at: Date.now(), games: out });
+    cache = { at: Date.now(), body };
+    return body;
+  })().finally(() => {
+    inflight = null;
+  });
+  return inflight;
 }
 
 export default {
@@ -64,7 +71,11 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/api/live') {
       return new Response(await live(env), {
-        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'public, max-age=5, stale-while-revalidate=15',
+          'X-Content-Type-Options': 'nosniff',
+        },
       });
     }
     return new Response('Not found', { status: 404 });
