@@ -1483,7 +1483,7 @@ function updateHud(dt) {
         'rcBay',
         perfect
           ? `BAY ${j.bay + 1} ALIGNED · STOP`
-          : `BAY ${j.bay + 1}: ${dist >= -0.4 ? Math.max(0, dist).toFixed(1) + ' m back' : Math.abs(dist).toFixed(1) + ' m too far'} · ${Math.abs(lat) < 0.7 ? 'centred' : 'bay ' + (lat > 0 ? 'right ' : 'left ') + Math.abs(lat).toFixed(1) + ' m'}`,
+          : `BAY ${j.bay + 1}: ${dist >= -0.4 ? Math.max(0, dist).toFixed(1) + ' m back' : Math.abs(dist).toFixed(1) + ' m too far'} · ${Math.abs(lat) < 0.7 ? 'centred' : 'bay ' + (lat > 0 ? 'left ' : 'right ') + Math.abs(lat).toFixed(1) + ' m'}`,
       );
     }
   }
