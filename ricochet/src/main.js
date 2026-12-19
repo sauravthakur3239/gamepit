@@ -34,11 +34,11 @@ const renderer = new THREE.WebGLRenderer({
   powerPreference: 'high-performance',
   preserveDrawingBuffer: DEV,
 });
-renderer.setPixelRatio(Math.min(devicePixelRatio, mobile ? 1.5 : 2));
+renderer.setPixelRatio(Math.min(Math.max(1, devicePixelRatio || 1), 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 1.08;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(FOV_WIDE, 16 / 9, 0.05, 1200);
 camera.rotation.order = 'YXZ';
@@ -48,14 +48,36 @@ const clips = new ClipRecorder(canvas);
 const ray = new THREE.Raycaster();
 document.body.classList.toggle('touch', input.touch);
 
+let lastW = 0;
+let lastH = 0;
+let lastPR = 0;
 function resize() {
-  const w = innerWidth,
-    h = innerHeight;
+  const vv = window.visualViewport;
+  const w = Math.max(1, Math.round(vv ? vv.width : innerWidth));
+  const h = Math.max(1, Math.round(vv ? vv.height : innerHeight));
+  const pr = renderer.getPixelRatio();
+  if (w === lastW && h === lastH && pr === lastPR) return;
+  lastW = w;
+  lastH = h;
+  lastPR = pr;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize);
+addEventListener('orientationchange', () => {
+  resize();
+  setTimeout(resize, 120);
+});
+window.visualViewport?.addEventListener('resize', resize);
+// Receive host safe-area insets when embedded in arcade/public/play.html (matches JetStrike).
+addEventListener('message', (e) => {
+  const d = e.data;
+  if (parent === window || e.source !== parent || d?.type !== 'arcade:safe-area') return;
+  for (const k of ['t', 'r', 'b', 'l'])
+    document.documentElement.style.setProperty(`--host-sa-${k}`, `${Math.max(0, Math.min(120, +d[k] || 0))}px`);
+  resize();
+});
 resize();
 
 function readJSON(key, fallback) {
@@ -72,45 +94,60 @@ const settings = Object.assign({ aim: 1, tilt: 1, invert: false, quality: 'auto'
 function saveSettings() {
   localStorage.setItem('ricochet.settings', JSON.stringify(settings));
 }
-// quality tiers: 2 = high, 1 = medium (lower resolution), 0 = low (also no shadows)
-let autoTier = Number(localStorage.getItem('ricochet.autoTier') ?? (mobile ? 1 : 2));
+// quality tiers: 2 = high, 1 = medium, 0 = low (also no shadows)
+const AUTO_TIER_KEY = 'ricochet.autoTier.v2';
+const savedAuto = localStorage.getItem(AUTO_TIER_KEY);
+let autoTier = savedAuto != null ? Math.max(0, Math.min(2, Number(savedAuto) || 2)) : 2;
 const TIER_NAMES = ['Low', 'Medium', 'High'];
 function currentTier() {
   return settings.quality === 'auto' ? autoTier : Number(settings.quality);
 }
+function pixelRatioForTier(tier, qualityMode) {
+  const dpr = Math.max(1, devicePixelRatio || 1);
+  if (qualityMode === 'auto') {
+    if (tier === 2) return Math.min(dpr, 2);
+    if (tier === 1) return Math.min(dpr, 1.5);
+    return Math.min(dpr, 1.25);
+  }
+  if (tier === 2) return Math.min(dpr, 2.5);
+  if (tier === 1) return Math.min(dpr, 1.5);
+  return 1;
+}
 function applyQuality() {
   const tier = currentTier();
-  const pr =
-    tier === 2
-      ? Math.min(devicePixelRatio, mobile ? 1.5 : 2)
-      : tier === 1
-        ? Math.min(devicePixelRatio, 1)
-        : Math.min(devicePixelRatio, 1) * 0.75;
-  renderer.setPixelRatio(pr);
+  renderer.setPixelRatio(pixelRatioForTier(tier, settings.quality));
   if (G.world) setShadows(G.world, tier > 0);
   resize();
 }
-// Auto quality: if the game runs below ~40 frames per second while aiming, step down a tier.
-const fps = { frames: 0, time: 0, settle: 0 };
+// Auto quality: step down only after sustained real slowness while aiming (never on shader compile spikes).
+const fps = { frames: 0, time: 0, settle: 3.5, slowWindows: 0 };
 function watchFps(elapsed) {
   if (settings.quality !== 'auto' || G.state !== 'aim' || autoTier === 0 || document.hidden) {
     fps.frames = fps.time = 0;
+    fps.slowWindows = 0;
     return;
   }
+  if (elapsed <= 0 || elapsed > 0.25) return;
   if (fps.settle > 0) {
     fps.settle -= elapsed;
     return;
-  } // ignore the first moments of a level
+  }
   fps.frames++;
   fps.time += elapsed;
-  if (fps.time < 3) return;
+  if (fps.time < 4) return;
   const rate = fps.frames / fps.time;
   fps.frames = fps.time = 0;
-  if (rate < 40) {
-    autoTier--;
-    localStorage.setItem('ricochet.autoTier', String(autoTier));
-    applyQuality();
-    fps.settle = 1.5;
+  if (rate < 34) {
+    fps.slowWindows++;
+    if (fps.slowWindows >= 2) {
+      fps.slowWindows = 0;
+      autoTier--;
+      localStorage.setItem(AUTO_TIER_KEY, String(autoTier));
+      applyQuality();
+      fps.settle = 3;
+    }
+  } else {
+    fps.slowWindows = 0;
   }
 }
 
@@ -201,15 +238,68 @@ function makeMarker() {
   return s;
 }
 
-// Capture the level around its centre into an environment map, for reflections on the bullet and steel.
+// Build a compact procedural sky/studio environment map for crisp reflections on visors, gunmetal, steel & bullet.
 const pmrem = new THREE.PMREMGenerator(renderer);
 let envRT = null;
 function captureEnv(level) {
-  const hidden = [...previewHidden, fx.bullet, G.world.dust].filter((o) => o.visible);
-  for (const o of hidden) o.visible = false;
-  const c = level.center || [0, 0, -50];
-  const rt = pmrem.fromScene(scene, 0.02, 0.1, 1200, { position: new THREE.Vector3(c[0], c[1] + 2.5, c[2]) });
-  for (const o of hidden) o.visible = true;
+  const theme = THEMES[level.time] || THEMES.day;
+  const night = level.time === 'night';
+  const envScene = new THREE.Scene();
+  const disposables = [];
+  const track = (obj) => {
+    disposables.push(obj);
+    return obj;
+  };
+  // Sky gradient dome matching the level's lighting mood
+  const domeGeo = track(new THREE.SphereGeometry(24, 20, 12));
+  const domeMat = track(
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      uniforms: {
+        top: { value: new THREE.Color(theme.top) },
+        horizon: { value: new THREE.Color(theme.horizon) },
+        ground: { value: new THREE.Color(theme.ground) },
+      },
+      vertexShader:
+        'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+      fragmentShader: `
+        uniform vec3 top; uniform vec3 horizon; uniform vec3 ground;
+        varying vec3 vP;
+        void main(){
+          float y = vP.y;
+          vec3 c = y >= 0.0
+            ? mix(horizon, top, pow(clamp(y * 1.4, 0.0, 1.0), 0.7))
+            : mix(horizon * 0.75, ground * 0.55, pow(clamp(-y * 1.8, 0.0, 1.0), 0.65));
+          gl_FragColor = vec4(c, 1.0);
+        }`,
+    }),
+  );
+  envScene.add(new THREE.Mesh(domeGeo, domeMat));
+  // Soft studio highlight cards for crisp specular streaks on visors and brushed metal
+  const cardGeo = track(new THREE.PlaneGeometry(10, 6));
+  const sunCardMat = track(
+    new THREE.MeshBasicMaterial({
+      color: new THREE.Color(theme.sun).multiplyScalar(night ? 1.8 : 2.6),
+      side: THREE.DoubleSide,
+    }),
+  );
+  const sunDir = new THREE.Vector3(...theme.sunDir).normalize();
+  const sunCard = new THREE.Mesh(cardGeo, sunCardMat);
+  sunCard.position.copy(sunDir).multiplyScalar(14);
+  sunCard.lookAt(0, 0, 0);
+  envScene.add(sunCard);
+  const rimCardMat = track(
+    new THREE.MeshBasicMaterial({
+      color: new THREE.Color(night ? '#7eb2ff' : '#d8eeff').multiplyScalar(night ? 1.5 : 1.7),
+      side: THREE.DoubleSide,
+    }),
+  );
+  const rimCard = new THREE.Mesh(cardGeo, rimCardMat);
+  rimCard.position.set(-sunDir.x * 13, 6, -sunDir.z * 13);
+  rimCard.lookAt(0, 0, 0);
+  envScene.add(rimCard);
+  const rt = pmrem.fromScene(envScene, 0.035);
+  for (const d of disposables) d.dispose();
   fx.setEnv(rt.texture);
   setEnvMap(rt.texture);
   if (envRT) envRT.dispose();
@@ -280,7 +370,9 @@ function startLevel(i) {
   applyQuality();
   captureEnv(G.level);
   fx.smokeTint = G.level.time === 'night' ? 0.4 : G.level.time === 'dusk' ? 0.8 : 1;
-  fps.settle = 2;
+  fps.settle = 3.5;
+  fps.slowWindows = 0;
+  fps.frames = fps.time = 0;
   G.bullets = G.level.bullets;
   G.shots = 0;
   G.score = 0;
@@ -1514,8 +1606,10 @@ $('sVol').onchange = () => sfx.ricochet();
 $('sQuality').onchange = (e) => {
   settings.quality = e.target.value;
   if (settings.quality === 'auto') {
-    autoTier = mobile ? 1 : 2;
-    localStorage.setItem('ricochet.autoTier', String(autoTier));
+    autoTier = 2;
+    fps.slowWindows = 0;
+    fps.settle = 3.5;
+    localStorage.setItem(AUTO_TIER_KEY, String(autoTier));
   }
   saveSettings();
   applyQuality();

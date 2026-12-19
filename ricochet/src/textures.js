@@ -132,3 +132,142 @@ export function hazardTexture() {
     }
   });
 }
+
+// Matte composite armor micro-grain with subtle panel seams and wear for tactical operators.
+export function armorTexture() {
+  return canvas(256, (g, S) => {
+    g.fillStyle = '#dde3ea';
+    g.fillRect(0, 0, S, S);
+    // faint tactical weave micro-grid
+    g.strokeStyle = 'rgba(20,30,40,0.08)';
+    g.lineWidth = 1;
+    for (let y = 0; y < S; y += 8) {
+      g.beginPath();
+      g.moveTo(0, y);
+      g.lineTo(S, y);
+      g.stroke();
+    }
+    for (let x = 0; x < S; x += 8) {
+      g.beginPath();
+      g.moveTo(x, 0);
+      g.lineTo(x, S);
+      g.stroke();
+    }
+    speckle(g, S, 1600, 0.1, 41);
+    speckle(g, S, 600, 0.08, 42, true);
+    // subtle brushed streaks
+    const r = rng(43);
+    for (let i = 0; i < 80; i++) {
+      g.fillStyle = r() < 0.5 ? 'rgba(255,255,255,0.09)' : 'rgba(20,30,40,0.05)';
+      g.fillRect(r() * S, r() * S, 10 + r() * 28, 1);
+    }
+    // panel seam lines
+    g.strokeStyle = 'rgba(30,38,48,0.28)';
+    g.lineWidth = 2;
+    g.strokeRect(4, 4, S - 8, S - 8);
+    g.beginPath();
+    g.moveTo(0, S * 0.5);
+    g.lineTo(S, S * 0.5);
+    g.stroke();
+    // slight edge highlights
+    g.strokeStyle = 'rgba(255,255,255,0.22)';
+    g.lineWidth = 1;
+    g.strokeRect(6, 6, S - 12, S - 12);
+  });
+}
+
+// Ripstop ballistic fabric texture for tactical operator sleeves, trousers, and vest backing.
+export function fabricTexture() {
+  return canvas(128, (g, S) => {
+    g.fillStyle = '#d2d8df';
+    g.fillRect(0, 0, S, S);
+    for (let y = 0; y < S; y += 6) {
+      g.fillStyle = y % 12 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(20,28,36,0.1)';
+      g.fillRect(0, y, S, 1);
+    }
+    for (let x = 0; x < S; x += 6) {
+      g.fillStyle = x % 12 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(20,28,36,0.08)';
+      g.fillRect(x, 0, 1, S);
+    }
+    speckle(g, S, 800, 0.1, 53);
+  });
+}
+
+// Brushed steel ballistic shield face with seams, bolts, and a subtle hazard band.
+export function shieldTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 512;
+  const g = c.getContext('2d');
+  const W = 256;
+  const H = 512;
+  // metallic gradient across the face
+  const grad = g.createLinearGradient(0, 0, W, 0);
+  grad.addColorStop(0, '#6a7c8c');
+  grad.addColorStop(0.2, '#99b0c2');
+  grad.addColorStop(0.5, '#b6cad8');
+  grad.addColorStop(0.8, '#8fa6b8');
+  grad.addColorStop(1, '#5e7080');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, W, H);
+  // horizontal brushed grain
+  const r = rng(67);
+  for (let y = 0; y < H; y += 2) {
+    g.fillStyle = `rgba(255,255,255,${r() * 0.06})`;
+    g.fillRect(0, y, W, 1);
+  }
+  speckle(g, Math.min(W, H), 500, 0.12, 68);
+  // outer perimeter frame & panel seams
+  g.strokeStyle = 'rgba(22,34,46,0.65)';
+  g.lineWidth = 6;
+  g.strokeRect(8, 8, W - 16, H - 16);
+  g.lineWidth = 3;
+  for (const y of [96, 174, 340, 444]) {
+    g.beginPath();
+    g.moveTo(10, y);
+    g.lineTo(W - 10, y);
+    g.stroke();
+  }
+  // vertical stiffening ribs
+  g.fillStyle = 'rgba(18,28,38,0.18)';
+  g.fillRect(42, 180, 12, 256);
+  g.fillRect(W - 54, 180, 12, 256);
+  // subtle warning chevron stripe along the lower band
+  g.save();
+  g.beginPath();
+  g.rect(14, 448, W - 28, 44);
+  g.clip();
+  g.fillStyle = 'rgba(235,165,45,0.65)';
+  g.fillRect(14, 448, W - 28, 44);
+  g.fillStyle = 'rgba(24,30,36,0.85)';
+  for (let x = -40; x < W + 40; x += 28) {
+    g.beginPath();
+    g.moveTo(x, 448);
+    g.lineTo(x + 14, 448);
+    g.lineTo(x - 10, 492);
+    g.lineTo(x - 24, 492);
+    g.fill();
+  }
+  g.restore();
+  // rivets around outer frame
+  for (const x of [22, W - 22]) {
+    for (let y = 28; y <= H - 28; y += 56) {
+      g.fillStyle = 'rgba(20,30,40,0.75)';
+      g.beginPath();
+      g.arc(x, y, 4.5, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = 'rgba(230,245,255,0.45)';
+      g.beginPath();
+      g.arc(x - 1.2, y - 1.2, 1.8, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  // subtle tactical cross mark below viewport
+  g.fillStyle = 'rgba(255,255,255,0.22)';
+  g.fillRect(W / 2 - 22, 232, 44, 6);
+  g.fillRect(W / 2 - 3, 213, 6, 44);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}

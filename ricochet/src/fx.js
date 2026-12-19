@@ -641,7 +641,9 @@ export class FX {
     const toDispose = new Set();
     for (const d of this.debris) {
       this.scene.remove(d.mesh);
-      if (d.mesh.geometry && !shared.has(d.mesh.geometry)) toDispose.add(d.mesh.geometry);
+      d.mesh.traverse((o) => {
+        if (o.geometry && !shared.has(o.geometry) && !o.geometry.userData?.shared) toDispose.add(o.geometry);
+      });
     }
     for (const g of toDispose) g.dispose();
     for (const f of this.fireballs) f.m.visible = false;

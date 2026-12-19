@@ -8,7 +8,7 @@ import {
   windowsTexture,
   hazardTexture,
 } from './textures.js';
-import { Robot } from './robot.js';
+import { Robot, setRobotEnvMap } from './robot.js';
 
 export const THEMES = {
   day: {
@@ -200,6 +200,14 @@ export function buildLevel(level, scene, { mobile }) {
   sun.shadow.bias = -0.0006;
   sun.shadow.normalBias = 0.04;
   root.add(sun, sun.target);
+  // Subtle opposing rim light (no shadows) to separate sculpted character silhouettes from backgrounds.
+  const rim = new THREE.DirectionalLight(
+    level.time === 'night' ? '#8ab8ff' : '#d8ebff',
+    level.time === 'night' ? 0.95 : 0.7,
+  );
+  rim.position.copy(center).add(new THREE.Vector3(-theme.sunDir[0], 0.45, -theme.sunDir[2]).multiplyScalar(70));
+  rim.target.position.copy(center);
+  root.add(rim, rim.target);
 
   const colliders = [];
 
@@ -420,6 +428,7 @@ export function setEnvMap(tex) {
     m[k].envMapIntensity = i;
     m[k].needsUpdate = true;
   }
+  setRobotEnvMap(tex);
 }
 
 // Turn shadows and drifting dust on or off (graphics quality).
@@ -441,7 +450,7 @@ function mulberry(a) {
 export function disposeLevel(world, scene) {
   scene.remove(world.root);
   world.root.traverse((o) => {
-    if (o.geometry) o.geometry.dispose();
+    if (o.geometry && !o.geometry.userData?.shared) o.geometry.dispose();
     if (o.userData.dispose && o.material) {
       if (o.material.map) o.material.map.dispose();
       o.material.dispose();
