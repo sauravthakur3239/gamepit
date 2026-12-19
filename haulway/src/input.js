@@ -48,7 +48,7 @@ export class Input {
     this.enabled = true;
 
     addEventListener('keydown', (e) => {
-      if (e.target.tagName === 'INPUT') return;
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
       if (e.code === 'Tab' || e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
       if (!e.repeat && KEYMAP[e.code]) this.actions.add(KEYMAP[e.code]);
       this.keys.add(e.code);
@@ -146,9 +146,11 @@ export class Input {
       look.x = e.clientX;
       look.y = e.clientY;
     });
-    canvas.addEventListener('pointerup', () => {
-      look = null;
-    });
+    const endLook = (e) => {
+      if (look && look.id === e.pointerId) look = null;
+    };
+    canvas.addEventListener('pointerup', endLook);
+    canvas.addEventListener('pointercancel', endLook);
   }
 
   take(name) {
@@ -246,6 +248,8 @@ export class Input {
       steer = 0;
       thr = 0;
       br = 0;
+      hand = false;
+      horn = false;
     }
     this.steer = steer;
     this.throttle = thr;

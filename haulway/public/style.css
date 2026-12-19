@@ -509,6 +509,16 @@ kbd {
   color: #a8d8ff;
   white-space: nowrap;
 }
+.pill.jake {
+  background: rgba(255, 170, 28, 0.24);
+  color: #ffd27f;
+  letter-spacing: 0.05em;
+}
+#jcBay {
+  float: right;
+  font-weight: 700;
+  color: var(--green-sign);
+}
 .d-main {
   min-width: 156px;
 }
@@ -726,6 +736,42 @@ body:not(.touch) #rearcam:not(.hidden) ~ #hud #prompt {
   font: 600 12px var(--display);
   color: var(--amber);
   text-shadow: 0 1px 2px #000;
+}
+#rearcam .rc-angle {
+  left: auto;
+  right: 8px;
+  color: #e6e8eb;
+}
+#rearcam .rc-angle.warn {
+  color: #ffaa1c;
+}
+#rearcam .rc-angle.danger {
+  color: #ff5a4e;
+  animation: overPulse 0.45s ease-in-out infinite;
+}
+.rc-guides {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.rc-bay {
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: rgba(16, 20, 24, 0.8);
+  color: #9dff6a;
+  font: 700 12px var(--display);
+  white-space: nowrap;
+  text-shadow: 0 1px 2px #000;
+}
+.rc-bay.ok {
+  background: rgba(35, 128, 58, 0.9);
+  color: #fff;
 }
 
 /* ---------- screens ---------- */

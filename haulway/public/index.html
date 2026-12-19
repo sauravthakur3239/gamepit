@@ -25,7 +25,16 @@
     <canvas id="game"></canvas>
     <div id="vignette"></div>
     <div id="hitFlash"></div>
-    <div id="rearcam" class="hidden"><span>REAR CAMERA</span></div>
+    <div id="rearcam" class="hidden">
+      <span>REAR CAMERA</span>
+      <span id="rcAngle" class="rc-angle"></span>
+      <svg class="rc-guides" viewBox="0 0 100 60" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M18 58 L32 28 M82 58 L68 28" stroke="#e2382d" stroke-width="1.2" fill="none" opacity="0.7" />
+        <path d="M26 42 L35 22 M74 42 L65 22" stroke="#ffaa1c" stroke-width="1" fill="none" opacity="0.65" />
+        <path d="M32 28 H68" stroke="#5fbf3f" stroke-width="0.9" stroke-dasharray="3 2" fill="none" opacity="0.7" />
+      </svg>
+      <div id="rcBay" class="rc-bay hidden"></div>
+    </div>
 
     <!-- HUD -->
     <div id="hud" class="hidden">
@@ -33,7 +42,7 @@
         <div class="jc-top"><span id="jcCargo"></span><span id="jcWeight"></span></div>
         <div class="jc-route"><span id="jcFrom"></span> → <b id="jcTo"></b></div>
         <div class="jc-row"><span id="jcDist"></span><span id="jcTime"></span></div>
-        <div class="jc-dmg">Cargo damage <b id="jcDmg">0%</b></div>
+        <div class="jc-dmg">Cargo damage <b id="jcDmg">0%</b><span id="jcBay"></span></div>
       </div>
       <div id="noJob" class="hidden">
         No job yet. Drive to a <b>freight yard</b> (the flag on your GPS) to pick one.
@@ -69,6 +78,7 @@
         <div class="d-left">
           <div id="limitSign"><span id="limitNo">90</span></div>
           <div id="cruiseInd" class="pill hidden">Cruise <b id="cruiseNo"></b></div>
+          <div id="jakeInd" class="pill jake hidden">EB</div>
         </div>
         <div class="d-main">
           <div class="spd"><span id="speed">0</span><small>km/h</small></div>

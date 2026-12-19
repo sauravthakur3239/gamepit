@@ -76,8 +76,12 @@ export class Truck {
     this.indicator = 0; // -1 left, 1 right
     this.cruise = 0; // target speed m/s, 0 = off
     this.parking = false;
+    this.wasParking = false;
     this.hazard = false;
     this.trailer = null;
+    this.articulation = 0;
+    this.jackknife = false;
+    this.jakeActive = false;
     this.reverseHold = 0;
     this.pitch = 0;
     this.roll = 0;
@@ -231,6 +235,10 @@ export class Truck {
     this.throttle = lerp(this.throttle, thr, 1 - Math.exp(-dt * 8));
     this.brake = brk;
     this.parking = !!input.handbrake;
+    if (this.parking !== this.wasParking) {
+      this.events.push('park');
+      this.wasParking = this.parking;
+    }
 
     // --- gearbox
     const ratio = this.gear < 0 ? REVERSE : RATIOS[this.gear - 1];
@@ -282,6 +290,14 @@ export class Truck {
     if (stopped && this.throttle < 0.05) resist += 0.35 * brakeDecel * M; // hill hold
     resist += (this.offroad ? 0.05 : 0.0075) * M * G;
     resist += 0.5 * 1.2 * (this.trailer ? 6.2 : 4.6) * this.v * this.v;
+    this.jakeActive =
+      this.throttle < 0.05 &&
+      this.gear > 0 &&
+      !clutch &&
+      this.shift <= 0 &&
+      this.rpm > 1050 &&
+      this.brake > 0.05 &&
+      this.v > 3;
     if (this.throttle < 0.05 && this.gear > 0 && !clutch && this.shift <= 0) resist += 2500 + this.rpm * 3.2; // engine brake
     const push = drive + grav;
     if (stopped && Math.abs(push) <= resist + 1) {
@@ -332,7 +348,11 @@ export class Truck {
 
   followTrailer() {
     const t = this.trailer;
-    if (!t) return;
+    if (!t) {
+      this.articulation = 0;
+      this.jackknife = false;
+      return;
+    }
     const kx = this.x + this.fwdX * KINGPIN,
       kz = this.z + this.fwdZ * KINGPIN;
     let dx = kx - t.ax,
@@ -340,13 +360,18 @@ export class Truck {
     const d = Math.hypot(dx, dz) || 1;
     t.heading = Math.atan2(dx / d, dz / d);
     // jackknife limit
-    const art = wrapAngle(t.heading - this.heading),
-      lim = 1.4;
+    let art = wrapAngle(t.heading - this.heading);
+    const lim = 1.4;
     if (Math.abs(art) > lim) {
       t.heading = this.heading + Math.sign(art) * lim;
+      art = Math.sign(art) * lim;
+      this.jackknife = true;
       this.scrape = 1;
       if (Math.abs(this.v) > 1.5) this.v *= Math.pow(0.97, (this.stepDt || 1 / 60) * 60);
+    } else {
+      this.jackknife = Math.abs(art) > 1.05;
     }
+    this.articulation = art;
     t.ax = kx - Math.sin(t.heading) * t.spec.L2;
     t.az = kz - Math.cos(t.heading) * t.spec.L2;
   }
@@ -423,10 +448,11 @@ export class Truck {
     const yl = h(this.x + fx * 1.9 - rx * 1.1, this.z + fz * 1.9 - rz * 1.1),
       yri = h(this.x + fx * 1.9 + rx * 1.1, this.z + fz * 1.9 + rz * 1.1);
     const k = 1 - Math.exp(-dt * 14);
-    this.y = lerp(this.y, yr, this.yInit ? k : 1);
+    const snap = !this.yInit;
+    this.y = snap ? yr : lerp(this.y, yr, k);
     this.yInit = true;
-    this.pitch = lerp(this.pitch, Math.atan2(yf - yr, L1), k);
-    this.roll = lerp(this.roll, Math.atan2(yri - yl, 2.2) * 0.8, k);
+    this.pitch = snap ? Math.atan2(yf - yr, L1) : lerp(this.pitch, Math.atan2(yf - yr, L1), k);
+    this.roll = snap ? Math.atan2(yri - yl, 2.2) * 0.8 : lerp(this.roll, Math.atan2(yri - yl, 2.2) * 0.8, k);
     const s = world.surfaceAt(this.x + fx * 1.9, this.z + fz * 1.9);
     this.surface = s;
     this.offroad = !s.kind;
@@ -435,14 +461,14 @@ export class Truck {
     if (t) {
       const ty = h(t.ax, t.az);
       const ky = this.y + Math.sin(this.pitch) * KINGPIN;
-      t.y = lerp(t.y || ty, ty, k);
+      t.y = snap ? ty : lerp(t.y ?? ty, ty, k);
       t.ky = ky;
       t.pitch = Math.atan2(ky - t.y, t.spec.L2);
       const tx = Math.sin(t.heading),
         tz = Math.cos(t.heading);
       const tl = h(t.ax - -tz * 1.1, t.az - tx * 1.1),
         tr = h(t.ax + -tz * 1.1, t.az + tx * 1.1);
-      t.roll = lerp(t.roll, Math.atan2(tr - tl, 2.2) * 0.6, k);
+      t.roll = snap ? Math.atan2(tr - tl, 2.2) * 0.6 : lerp(t.roll, Math.atan2(tr - tl, 2.2) * 0.6, k);
       slope += Math.sin(t.pitch) * (t.spec.mass + t.cargoMass) * Math.cos(wrapAngle(t.heading - this.heading));
     }
     this.slope = slope / this.mass;
@@ -458,7 +484,7 @@ export class Truck {
     m.root.rotateZ(-this.roll);
     for (const w of m.wheels) w.rotation.x = this.wheelSpin;
     for (const s of m.steerPivots) s.rotation.y = -this.steer;
-    if (m.wheel) m.wheel.rotation.z = -this.steer * 7;
+    if (m.wheel) m.wheel.rotation.z = this.steer * 7;
     // lights
     const braking = this.brake > 0.1;
     m.brakeMat.emissiveIntensity = braking ? 3 : this.lights ? 0.8 : 0.05;
@@ -568,6 +594,7 @@ export function buildTractor(paintHex) {
     indR = emissiveMat('#ffa31a', 0);
   root.add(box(0.3, 0.15, 0.06, brakeMat, 0.95, 0.95, -1.62), box(0.3, 0.15, 0.06, brakeMat, -0.95, 0.95, -1.62));
   root.add(box(0.12, 0.15, 0.06, reverseMat, 0.7, 0.95, -1.62), box(0.12, 0.15, 0.06, reverseMat, -0.7, 0.95, -1.62));
+  root.add(box(0.14, 0.15, 0.06, indL, 1.18, 0.95, -1.62), box(0.14, 0.15, 0.06, indR, -1.18, 0.95, -1.62));
 
   // cab
   exterior.add(box(2.5, 2.55, 2.25, paint, 0, 2.55, 3.9));

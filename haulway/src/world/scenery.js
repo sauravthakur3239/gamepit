@@ -569,10 +569,10 @@ export function buildScenery(net, terrain, scene, quality) {
   for (const n of net.nodes)
     if (n.kind === 'yard')
       for (const [lx, lz] of [
-        [-30, -20],
-        [-30, 20],
-        [10, -20],
-        [10, 20],
+        [-40, -6],
+        [-40, 22],
+        [18, -26],
+        [18, 22],
       ]) {
         const p = yardToWorld(n, lx, lz);
         lampSpots.push({ ...p, a: 0, yardLamp: true });

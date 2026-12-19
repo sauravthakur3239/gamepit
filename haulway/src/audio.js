@@ -3,7 +3,10 @@
 let ctx = null,
   master = null,
   muted = localStorage.getItem('haulway.muted') === '1';
-let volume = Number(localStorage.getItem('haulway.volume') ?? 0.8);
+const storedVol = localStorage.getItem('haulway.volume');
+let volume = storedVol === null || storedVol === '' ? 0.8 : Number(storedVol);
+if (!Number.isFinite(volume)) volume = 0.8;
+volume = Math.min(1, Math.max(0, volume));
 let eng = null;
 let noiseBuf = null;
 
@@ -30,9 +33,9 @@ export function setMuted(m) {
 }
 export const getVolume = () => volume;
 export function setVolume(v) {
-  volume = v;
-  localStorage.setItem('haulway.volume', String(v));
-  if (master && !muted) master.gain.value = v;
+  volume = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.8;
+  localStorage.setItem('haulway.volume', String(volume));
+  if (master && !muted) master.gain.value = volume;
 }
 
 function noise() {
@@ -110,6 +113,16 @@ function buildEngine() {
     h.connect(hf);
     h.start();
   }
+  // jake / exhaust brake rumble (pulsed low tone + bark when engine-braking at speed)
+  const jakeOut = gain(0);
+  const jakeFilt = filter('bandpass', 155, 2.2, jakeOut);
+  noise().connect(jakeFilt);
+  const jakeOsc = ctx.createOscillator();
+  jakeOsc.type = 'sawtooth';
+  jakeOsc.frequency.value = 55;
+  const jakeOscG = gain(0.35, jakeFilt);
+  jakeOsc.connect(jakeOscG);
+  jakeOsc.start();
   // reverse beeper
   const beepOut = gain(0);
   const bo = ctx.createOscillator();
@@ -118,12 +131,32 @@ function buildEngine() {
   const bf = filter('lowpass', 2500, 0.7, beepOut);
   bo.connect(bf);
   bo.start();
-  eng = { out, lp, o1, o2, o3, rumbleOut, rb, turboOut, t, windOut, roadOut, rf, scrapeOut, hornOut, beepOut, time: 0 };
+  eng = {
+    out,
+    lp,
+    o1,
+    o2,
+    o3,
+    rumbleOut,
+    rb,
+    turboOut,
+    t,
+    windOut,
+    roadOut,
+    rf,
+    scrapeOut,
+    hornOut,
+    jakeOut,
+    jakeFilt,
+    jakeOsc,
+    beepOut,
+    time: 0,
+  };
 }
 
 const smooth = (param, v, tc = 0.05) => param.setTargetAtTime(v, ctx.currentTime, tc);
 
-// state: { running, rpm, throttle, speed, offroad, scrape, horn, reversing, inCab }
+// state: { running, rpm, throttle, speed, offroad, scrape, horn, reversing, jake, inCab }
 export function updateAudio(dt, s) {
   if (!ctx || !eng) return;
   eng.time += dt;
@@ -140,6 +173,16 @@ export function updateAudio(dt, s) {
   smooth(eng.rumbleOut.gain, on * (0.04 + s.throttle * 0.12) * cab);
   smooth(eng.t.frequency, 1800 + s.rpm * 1.4);
   smooth(eng.turboOut.gain, ((on * Math.max(0, s.rpm - 1000)) / 1100) * s.throttle * 0.012);
+  // diesel Jake-brake chug pulsed at engine firing sub-rate
+  const jakeOn = on && s.jake ? 1 : 0;
+  const jakePulse = 0.45 + 0.55 * (Math.sin(eng.time * (fire * 0.5 * Math.PI)) > 0 ? 1 : 0);
+  smooth(eng.jakeFilt.frequency, 110 + s.rpm * 0.08);
+  smooth(eng.jakeOsc.frequency, Math.max(30, fire * 0.65));
+  smooth(
+    eng.jakeOut.gain,
+    jakeOn * jakePulse * Math.max(0, Math.min(1, (s.rpm - 900) / 800)) * 0.11 * (s.inCab ? 0.55 : 1),
+    0.02,
+  );
   const v = s.speed;
   smooth(eng.windOut.gain, Math.min(0.2, (v * v) / 5000) * (s.inCab ? 0.5 : 1));
   smooth(eng.roadOut.gain, Math.min(0.25, v / 90) * (s.offroad ? 1.6 : 0.4));
@@ -147,7 +190,7 @@ export function updateAudio(dt, s) {
   smooth(eng.scrapeOut.gain, s.scrape * 0.18, 0.03);
   smooth(eng.hornOut.gain, s.horn ? 0.12 : 0, 0.02);
   const beep = s.reversing && Math.floor(eng.time * 2) % 2 === 0;
-  smooth(eng.beepOut.gain, beep ? 0.035 : 0, 0.01);
+  smooth(eng.beepOut.gain, beep ? 0.035 * (s.inCab ? 0.7 : 1) : 0, 0.01);
 }
 
 // one-shot sounds
@@ -198,13 +241,25 @@ export function sfx(name, amount = 1) {
     n.stop(now + 0.2);
   } else if (name === 'shift') {
     const n = noise(),
-      f = filter('bandpass', 900, 3),
+      f = filter('bandpass', 1100, 2.5),
       g = gain(0);
     n.connect(f);
     f.connect(g);
-    g.gain.setValueAtTime(0.05, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
-    n.stop(now + 0.3);
+    g.gain.setValueAtTime(0.055, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    n.stop(now + 0.22);
+    tone(190, 0.06, 'triangle', 0.045, now);
+  } else if (name === 'park') {
+    const n = noise(),
+      f = filter('highpass', 2200, 0.6),
+      g = gain(0);
+    n.connect(f);
+    f.connect(g);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.11, now + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    n.stop(now + 0.36);
+    tone(140, 0.07, 'square', 0.05, now);
   } else if (name === 'hitch') {
     tone(120, 0.12, 'square', 0.15, now);
     tone(90, 0.2, 'square', 0.12, now + 0.1);

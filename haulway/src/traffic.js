@@ -78,19 +78,18 @@ function bodyGeometry(type) {
     ...wheels(1.0, [3.4, -2.2, -3.4], 0.48),
   ]);
 }
-function lightGeometry(type) {
+function headLightGeometry(type) {
   const t = TYPES[type],
     f = t.L / 2 + 0.02,
+    x = t.W / 2 - 0.3;
+  const hy = type === 'truck' ? 1.1 : 0.75;
+  return mergeGeometries([B(0.38, 0.14, 0.05, x, hy, f, '#fff6dd'), B(0.38, 0.14, 0.05, -x, hy, f, '#fff6dd')]);
+}
+function tailLightGeometry(type) {
+  const t = TYPES[type],
     r = -t.L / 2 - 0.02,
     x = t.W / 2 - 0.3;
-  const hy = type === 'truck' ? 1.1 : 0.75,
-    ry = type === 'truck' ? 0.8 : 0.8;
-  return mergeGeometries([
-    B(0.38, 0.14, 0.05, x, hy, f, '#fff6dd'),
-    B(0.38, 0.14, 0.05, -x, hy, f, '#fff6dd'),
-    B(0.3, 0.16, 0.05, x, ry, r, '#ff2015'),
-    B(0.3, 0.16, 0.05, -x, ry, r, '#ff2015'),
-  ]);
+  return mergeGeometries([B(0.3, 0.16, 0.05, x, 0.8, r, '#ff2015'), B(0.3, 0.16, 0.05, -x, 0.8, r, '#ff2015')]);
 }
 
 export class Traffic {
@@ -104,12 +103,13 @@ export class Traffic {
     this.lightMat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
     for (const type in TYPES) {
       const body = new THREE.InstancedMesh(bodyGeometry(type), bodyMat, TYPES[type].max);
-      const lights = new THREE.InstancedMesh(lightGeometry(type), this.lightMat, TYPES[type].max);
+      const heads = new THREE.InstancedMesh(headLightGeometry(type), this.lightMat, TYPES[type].max);
+      const tails = new THREE.InstancedMesh(tailLightGeometry(type), this.lightMat, TYPES[type].max);
       body.castShadow = true;
-      body.count = lights.count = 0;
-      body.frustumCulled = lights.frustumCulled = false;
-      scene.add(body, lights);
-      this.meshes[type] = { body, lights };
+      body.count = heads.count = tails.count = 0;
+      body.frustumCulled = heads.frustumCulled = tails.frustumCulled = false;
+      scene.add(body, heads, tails);
+      this.meshes[type] = { body, heads, tails };
     }
     this.edgesByLen = net.edges.filter((e) => e.kind !== 'spur');
     this.totalLen = this.edgesByLen.reduce((s, e) => s + e.len, 0);
@@ -245,7 +245,7 @@ export class Traffic {
     return p.vmax[this.pathPos(p, s, {}).i];
   }
 
-  update(dt, truck, nightK) {
+  update(dt, truck) {
     const px = truck.x,
       pz = truck.z;
     // spawn / despawn
@@ -328,6 +328,7 @@ export class Traffic {
         acc = -8;
       }
       car.v = Math.max(0, car.v + acc * dt);
+      car.braking = car.crashed > 0 || car.v < 1.5 || acc < -1.8;
       car.s += car.v * dt;
       // next path
       while (car.s >= car.path.len && car.queue.length) {
@@ -362,11 +363,11 @@ export class Traffic {
     for (const { car, h, part, off } of hits) {
       const before = Math.abs(truck.v);
       truck.applyHit(h.nx, h.nz, h.depth, part, off, true);
-      if (car.crashed <= 0 && before > 1.2) truck.events.push({ type: 'hitcar', car });
+      if (car.crashed <= 0 && before > 1.2)
+        truck.events.push({ type: 'hitcar', car, impact: clamp(before * 0.55, 2, 10) });
       car.crashed = 5;
       car.v *= 0.3;
     }
-    this.draw(nightK);
   }
 
   draw(nightK) {
@@ -379,18 +380,24 @@ export class Traffic {
       this.p.set(car.x, car.y, car.z);
       this.m4.compose(this.p, this.q, this.one);
       M.body.setMatrixAt(k, this.m4);
-      M.lights.setMatrixAt(k, this.m4);
+      M.heads.setMatrixAt(k, this.m4);
+      M.tails.setMatrixAt(k, this.m4);
       M.body.setColorAt(k, car.color);
-      const braking = car.crashed > 0 || car.v < 2;
-      this.col.setScalar(braking ? 1.8 : 0.5 + nightK * 1.2);
-      M.lights.setColorAt(k, this.col);
+      this.col.setScalar(0.35 + nightK * 1.45);
+      M.heads.setColorAt(k, this.col);
+      this.col.setScalar(car.braking ? 2.4 : 0.3 + nightK * 0.85);
+      M.tails.setColorAt(k, this.col);
     }
     for (const type in this.meshes) {
       const M = this.meshes[type];
-      M.body.count = M.lights.count = counts[type];
-      M.body.instanceMatrix.needsUpdate = M.lights.instanceMatrix.needsUpdate = true;
+      M.body.count = M.heads.count = M.tails.count = counts[type];
+      M.body.instanceMatrix.needsUpdate =
+        M.heads.instanceMatrix.needsUpdate =
+        M.tails.instanceMatrix.needsUpdate =
+          true;
       if (M.body.instanceColor) M.body.instanceColor.needsUpdate = true;
-      if (M.lights.instanceColor) M.lights.instanceColor.needsUpdate = true;
+      if (M.heads.instanceColor) M.heads.instanceColor.needsUpdate = true;
+      if (M.tails.instanceColor) M.tails.instanceColor.needsUpdate = true;
     }
   }
 }

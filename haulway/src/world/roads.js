@@ -218,17 +218,37 @@ function yardTexture(n) {
     Y = (lz) => (lz + n.hd) * ppm;
   ctx.strokeStyle = '#e6e2d0';
   ctx.lineWidth = 0.18 * ppm;
-  for (const b of yardBays(n)) {
+  const drawGroundText = (text, x, y, size, color) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(Math.PI); // readable when driving in from the gate toward the warehouse
+    ctx.fillStyle = color;
+    ctx.font = `bold ${size * ppm}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, 0, 0);
+    ctx.restore();
+  };
+  yardBays(n).forEach((b, i) => {
     ctx.strokeRect(X(b.lx + b.w / 2), Y(b.lz - b.l / 2), b.w * ppm, b.l * ppm);
-  }
-  ctx.fillStyle = 'rgba(230,226,208,0.9)';
-  ctx.font = `bold ${3 * ppm}px sans-serif`;
-  ctx.textAlign = 'center';
+    drawGroundText(String(i + 1), X(b.lx), Y(b.lz - b.l / 2 - 2.2), 2.8, 'rgba(230,226,208,0.88)');
+  });
   // fuel lane markings on the right side near the gate
   ctx.strokeStyle = '#f0c419';
   ctx.setLineDash([1.5 * ppm, 1 * ppm]);
   ctx.strokeRect(X(n.hw - 4), Y(-n.hd + 10), 14 * ppm, 22 * ppm);
   ctx.setLineDash([]);
+  drawGroundText('FUEL', X(n.hw - 11), Y(-n.hd + 7.2), 2.2, '#f0c419');
+  // subtle lane arrows inside the gate pointing into the yard apron
+  ctx.fillStyle = 'rgba(230,226,208,0.45)';
+  const ax = X(0),
+    ay = Y(-n.hd + 5);
+  ctx.beginPath();
+  ctx.moveTo(ax, ay + 4 * ppm);
+  ctx.lineTo(ax - 2.2 * ppm, ay + 1 * ppm);
+  ctx.lineTo(ax + 2.2 * ppm, ay + 1 * ppm);
+  ctx.closePath();
+  ctx.fill();
   // edge band
   ctx.strokeStyle = '#7a776c';
   ctx.lineWidth = 0.6 * ppm;

@@ -142,7 +142,7 @@ function loadSave() {
   return null;
 }
 function writeSave() {
-  if (!save || !truck) return;
+  if (!save || !truck || G.state === 'title' || G.state === 'loading') return;
   save.fuel = truck.fuel;
   save.damage = truck.damage;
   save.engine = truck.engineIdx;
@@ -223,6 +223,7 @@ function show(id) {
 }
 let backTo = null;
 function showTitle() {
+  save = null;
   G.state = 'title';
   show('title');
   $('hud').classList.add('hidden');
@@ -311,6 +312,13 @@ function startGame(s) {
   G.state = 'drive';
   G.navTimer = 0;
   G.offers = null;
+  G.offersKey = '';
+  G.warnedFuel = false;
+  G.warnedLights = -1;
+  G.lastCity = null;
+  G.dustAcc = 0;
+  G.lastEdge = null;
+  for (const cam of scen.cameras) cam.cool = 0;
   show(null);
   moneySnap(s.money);
   $('hud').classList.remove('hidden');
@@ -346,15 +354,19 @@ function fadeDo(fn) {
     setTimeout(() => $('fade').classList.remove('on'), 120);
   }, 380);
 }
+let flashGen = 0;
 function flash() {
+  const gen = ++flashGen;
   const f = $('fade');
   f.style.transition = 'none';
   f.style.background = '#fff';
   f.style.opacity = '0.8';
   requestAnimationFrame(() => {
+    if (gen !== flashGen) return;
     f.style.transition = 'opacity 0.5s';
     f.style.opacity = '';
     setTimeout(() => {
+      if (gen !== flashGen) return;
       f.style.background = '';
       f.style.transition = '';
     }, 600);
@@ -452,7 +464,7 @@ function renderYard(tab) {
     if (save.job) {
       const j = save.job;
       el.innerHTML = `<div class="job"><div><div class="j-cargo">Current job: ${j.cargoName} → ${net.nodes[j.to].name}</div>
-        <div class="j-meta">${j.toCompany} · due ${dayClock(j.deadline)}</div><div class="tags">${tagHtml(j)}</div></div>
+        <div class="j-meta">${j.toCompany} · Bay ${j.bay + 1} · due ${dayClock(j.deadline)}</div><div class="tags">${tagHtml(j)}</div></div>
         <div><div class="j-pay">${fmtMoney(j.pay)}</div><button class="small" id="cancelJob">Abandon (−${fmtMoney(abandonCost())})</button></div></div>
         <p class="muted">Deliver this load before taking another.</p>`;
       $('cancelJob').onclick = () => {
@@ -468,7 +480,7 @@ function renderYard(tab) {
       d.className = 'job' + (locked ? ' locked' : '');
       const dest = net.nodes[o.to];
       d.innerHTML = `<div><div class="j-cargo">${o.cargoName}</div>
-        <div class="j-meta">to <b>${dest.name}</b> · ${o.toCompany} · ${fmtDist(o.dist)} · time ${fmtDuration(o.minutes)}</div>
+        <div class="j-meta">to <b>${dest.name}</b> · ${o.toCompany} · Bay ${o.bay + 1} · ${fmtDist(o.dist)} · time ${fmtDuration(o.minutes)}</div>
         <div class="tags">${tagHtml(o)}</div></div>
         <div><div class="j-pay">${fmtMoney(o.pay)}</div>${locked ? `<div class="j-meta">Needs level ${o.level}</div>` : '<button class="small">Take job</button>'}</div>`;
       if (!locked) d.querySelector('button').onclick = () => acceptJob(o);
@@ -478,11 +490,16 @@ function renderYard(tab) {
     const el = $('tab-services');
     const liters = Math.round(TANK - truck.fuel);
     const fuelCost = Math.round(liters * FUEL_PRICE);
+    const affordL = Math.min(liters, Math.floor(save.money / FUEL_PRICE));
+    const partial = affordL > 0 && affordL < liters;
+    const fuelLabel = partial
+      ? `Top up ${affordL} L · ${fmtMoney(Math.round(affordL * FUEL_PRICE))}`
+      : `Fill up · ${fmtMoney(fuelCost)}`;
     const rep = Math.round(truck.damage * REPAIR_PRICE);
     el.innerHTML = `
       <div class="svc"><div><b>Diesel</b> <span class="muted">€${FUEL_PRICE.toFixed(2)} per litre</span>
         <div class="muted">${Math.round(truck.fuel)} / ${TANK} L</div><div class="bar"><i style="width:${(truck.fuel / TANK) * 100}%"></i></div></div>
-        <button class="small" id="doFuel" ${liters < 1 ? 'disabled' : ''}>Fill up · ${fmtMoney(fuelCost)}</button></div>
+        <button class="small" id="doFuel" ${liters < 1 ? 'disabled' : ''}>${fuelLabel}</button></div>
       <div class="svc"><div><b>Workshop</b><div class="muted">Truck wear ${Math.round(truck.damage * 100)}%${truck.damage > 0.5 ? ' (engine power reduced)' : ''}</div>
         <div class="bar dmg"><i style="width:${truck.damage * 100}%"></i></div></div>
         <button class="small" id="doRepair" ${rep < 1 ? 'disabled' : ''}>Repair · ${fmtMoney(rep)}</button></div>
@@ -655,7 +672,10 @@ function showWaybill(job, res, before, after) {
         ([k, v], i) => `<tr style="--i:${i}"><td>${k}</td><td class="${v < 0 ? 'neg' : ''}">${fmtMoney(v)}</td></tr>`,
       )
       .join('') + `<tr class="total" style="--i:${res.lines.length}"><td>Total</td><td id="resTotal">€0</td></tr>`;
-  $('resXp').textContent = `+${res.xp} XP`;
+  const xpNotes = [];
+  if (res.parkedPerfect) xpNotes.push('bay +150');
+  if (res.cleanBonus) xpNotes.push('clean +20%');
+  $('resXp').textContent = `+${res.xp} XP` + (xpNotes.length ? ` (${xpNotes.join(', ')})` : '');
   $('resLevel').classList.add('hidden');
   const bar = $('resXpBar');
   bar.style.transition = 'none';
@@ -736,7 +756,8 @@ function towToRoad() {
   const r = net.nearestRoad(truck.x, truck.z, 3000);
   if (!r) return;
   const e = r.edge;
-  const i = clamp(r.i, 2, e.n - 3);
+  const pad = Math.min(8, Math.floor((e.n - 1) / 3));
+  const i = clamp(r.i, pad, e.n - 1 - pad);
   const off = e.lanes[e.lanes.length - 1];
   const dir = truck.fwdX * e.tx[i] + truck.fwdZ * e.tz[i] >= 0 ? 1 : -1;
   const x = e.x[i] - e.tz[i] * off * dir,
@@ -745,6 +766,7 @@ function towToRoad() {
   truck.yInit = false;
   save.money -= TOW_PRICE;
   toast(`Towed back to the road (−${fmtMoney(TOW_PRICE)})`, 'bad');
+  writeSave();
 }
 function roadside() {
   fadeDo(() => {
@@ -838,7 +860,15 @@ function nearestYard() {
 }
 function updateNav() {
   const dest = save.job ? net.nodes[save.job.to].yard : nearestYard();
-  G.dest = { x: dest.cx, z: dest.cz, node: dest };
+  let bayX = null,
+    bayZ = null;
+  if (save.job) {
+    const bay = yardBays(dest)[save.job.bay];
+    const bp = yardToWorld(dest, bay.lx, bay.lz);
+    bayX = bp.x;
+    bayZ = bp.z;
+  }
+  G.dest = { x: dest.cx, z: dest.cz, node: dest, bayX, bayZ };
   const r = net.route(truck.x, truck.z, truck.heading, dest.id);
   G.route = r;
   if (!r) return;
@@ -876,7 +906,7 @@ function navInstruction() {
     if (st.node === dest)
       return {
         dist: 0,
-        text: save.job ? 'Park the trailer in the green bay' : 'Stop and press F for the freight market',
+        text: save.job ? `Back into green Bay ${save.job.bay + 1}` : 'Stop and press F for the freight market',
         turn: null,
         arrive: true,
       };
@@ -942,7 +972,9 @@ function context() {
     if (!slow) return { text: 'Stop to deliver', act: null };
     const perfect = trailerInBay(yard, job);
     return {
-      text: perfect ? 'Deliver: perfect parking, +10% bonus!' : 'Deliver here, or back into the green bay for +10%',
+      text: perfect
+        ? `Deliver in Bay ${job.bay + 1}: perfect parking, +10% bonus!`
+        : `Deliver here, or back into Bay ${job.bay + 1} for +10%`,
       act: () => deliver(perfect),
       perfect,
     };
@@ -1004,7 +1036,6 @@ function loop(now) {
     Number(settings.draw),
   );
   camera.far = Number(settings.draw) + 600;
-  camera.updateProjectionMatrix();
   for (const e of scen.emissive) e.mat.emissiveIntensity = e.max * nightK;
   for (const t of scen.turbines) t.rotor.rotation.z += t.speed * dt;
   G.tileTimer = (G.tileTimer || 0) - dt;
@@ -1038,6 +1069,7 @@ function loop(now) {
     scrape: truck.scrape,
     horn: driving && input.horn,
     reversing: truck.gear < 0 && G.state === 'drive',
+    jake: driving && truck.jakeActive,
     inCab: G.camMode === 1,
   });
   render();
@@ -1135,7 +1167,7 @@ function simulate(dt) {
   const prevShift = truck.shift;
   const n = Math.ceil(dt / MAX_STEP - 1e-6);
   for (let k = 0; k < n; k++) truck.update(dt / n, inp, world);
-  traffic.update(dt, truck, sky.night);
+  traffic.update(dt, truck);
   if (truck.surface && truck.surface.kind === 'road') G.lastEdge = truck.surface.road.edge;
   save.stats.km += 0; // distance is added below
   if (truck.distance > 0) {
@@ -1146,22 +1178,26 @@ function simulate(dt) {
   // truck events
   for (const ev of truck.events) {
     if (ev === 'airbrake') sfx('airbrake');
+    else if (ev === 'park') sfx('park');
     else if (ev.type === 'crash') {
       sfx('crash', ev.impact);
       impactFx(ev.impact);
       if (ev.impact > 4) toast(`Crash! Truck damage ${Math.round(truck.damage * 100)}%`, 'bad');
     } else if (ev.type === 'hitcar') {
-      sfx('crash', 5);
-      impactFx(5);
+      const imp = ev.impact || 4;
+      sfx('crash', imp);
+      impactFx(imp);
       fine(300, 'Collision with a vehicle');
     }
   }
   truck.events.length = 0;
-  if (truck.shift > 0.38) sfx('shift');
-  // a puff of exhaust on every gear change under load, and dust from the tyres off the road
-  if (truck.shift > prevShift + 0.05 && truck.throttle > 0.3) {
-    truckPoint(-1.0, 4.15, 2.55);
-    exhaust(tmpV.x, tmpV.y, tmpV.z, truck.fwdX * truck.v, truck.fwdZ * truck.v);
+  // a gear-shift air click and puff of exhaust on every gear change
+  if (truck.shift > prevShift + 0.05) {
+    sfx('shift');
+    if (truck.throttle > 0.3) {
+      truckPoint(-1.0, 4.15, 2.55);
+      exhaust(tmpV.x, tmpV.y, tmpV.z, truck.fwdX * truck.v, truck.fwdZ * truck.v);
+    }
   }
   if (truck.offroad && Math.abs(truck.v) > 3) {
     G.dustAcc = (G.dustAcc || 0) + dt * Math.min(30, Math.abs(truck.v) * 1.5);
@@ -1266,7 +1302,7 @@ function driveCamera(dt) {
     root.updateMatrixWorld();
     tmpV.set(0.62, 3.2, 3.95).applyMatrix4(root.matrixWorld);
     camera.position.copy(tmpV);
-    tmpE.set(G.cabPitch, Math.PI + G.cabYaw + t.steer * 0.35, 0, 'YXZ');
+    tmpE.set(G.cabPitch, Math.PI + G.cabYaw - (t.v >= -0.2 ? t.steer * 0.25 : 0), 0, 'YXZ');
     tmpQ.setFromEuler(tmpE);
     camera.quaternion.copy(root.quaternion).multiply(tmpQ);
     camera.fov = 72 + G.fovK * 5;
@@ -1391,6 +1427,7 @@ function updateHud(dt) {
   setCls('pbInd', 'on', t.parking);
   setCls('cruiseInd', 'hidden', !(t.cruise > 0));
   if (t.cruise > 0) setText('cruiseNo', Math.round(t.cruise * 3.6) + '');
+  setCls('jakeInd', 'hidden', !t.jakeActive);
   setW('fuelBar', t.fuel / TANK);
   setCls('fuelBar', 'low', t.fuel < TANK * 0.15);
   setW('dmgBar', t.damage);
@@ -1414,6 +1451,41 @@ function updateHud(dt) {
     setText('jcTime', left >= 0 ? fmtDuration(left) + ' left' : 'Late ' + fmtDuration(-left));
     setCls('jcTime', 'late', left < 0);
     setText('jcDmg', Math.round((j.cargoDamage || 0) * 100) + '%');
+    setText('jcBay', `Bay ${j.bay + 1}`);
+  }
+  // rear camera articulation & dock alignment readout
+  if (t.gear < 0 && G.state === 'drive') {
+    const artDeg = Math.round((t.articulation * 180) / Math.PI);
+    const absArt = Math.abs(t.articulation);
+    setText(
+      'rcAngle',
+      t.trailer ? (absArt > 1.05 ? `JACKKNIFE ${Math.abs(artDeg)}°` : `Angle ${artDeg > 0 ? '+' : ''}${artDeg}°`) : '',
+    );
+    setCls('rcAngle', 'warn', t.trailer && absArt > 0.65 && absArt <= 1.05);
+    setCls('rcAngle', 'danger', t.trailer && absArt > 1.05);
+    const yard = j ? net.yardAt(t.x, t.z, 4) : null;
+    const inDest = !!(j && t.trailer && yard && yard.city === j.to);
+    setCls('rcBay', 'hidden', !inDest);
+    if (inDest) {
+      const perfect = trailerInBay(yard, j);
+      const bay = yardBays(yard)[j.bay];
+      const kx = t.x + t.fwdX * 0.35,
+        kz = t.z + t.fwdZ * 0.35;
+      const midOff = 1.3 - t.trailer.spec.length / 2;
+      const mx = kx + Math.sin(t.trailer.heading) * midOff,
+        mz = kz + Math.cos(t.trailer.heading) * midOff;
+      const rx = mx - yard.cx,
+        rz = mz - yard.cz;
+      const lat = rx * yard.vx + rz * yard.vz - bay.lx;
+      const dist = bay.lz - (rx * yard.ux + rz * yard.uz);
+      setCls('rcBay', 'ok', perfect);
+      setText(
+        'rcBay',
+        perfect
+          ? `BAY ${j.bay + 1} ALIGNED · STOP`
+          : `BAY ${j.bay + 1}: ${dist >= -0.4 ? Math.max(0, dist).toFixed(1) + ' m back' : Math.abs(dist).toFixed(1) + ' m too far'} · ${Math.abs(lat) < 0.7 ? 'centred' : 'bay ' + (lat > 0 ? 'right ' : 'left ') + Math.abs(lat).toFixed(1) + ' m'}`,
+      );
+    }
   }
   // nav
   const ins = navInstruction();

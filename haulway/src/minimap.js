@@ -114,8 +114,28 @@ export class MapView {
       const [x, y] = T(cam.x, cam.z);
       if (x > 0 && y > 0 && x < w && y < h) {
         ctx.fillStyle = '#ffd23f';
-        ctx.font = 'bold 11px sans-serif';
-        ctx.fillText('📷', x - 6, y + 4);
+        ctx.strokeStyle = '#181408';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.rect(x - 5.5, y - 4, 11, 8);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#181408';
+        ctx.beginPath();
+        ctx.arc(x, y, 2.2, 0, TAU);
+        ctx.fill();
+      }
+    }
+    if (dest && dest.bayX != null) {
+      const [bx, by] = T(dest.bayX, dest.bayZ);
+      if (bx > 0 && by > 0 && bx < w && by < h) {
+        ctx.fillStyle = '#5fbf3f';
+        ctx.strokeStyle = '#0d2608';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(bx, by, 5, 0, TAU);
+        ctx.fill();
+        ctx.stroke();
       }
     }
     if (dest) {

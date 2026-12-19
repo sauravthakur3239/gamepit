@@ -144,6 +144,7 @@ export function settle(job, now, parkedPerfect) {
     lines.push([`Cargo damage ${Math.round(dmg * 100)}%`, pen]);
     total += pen;
   }
+  total = Math.max(0, total);
   let xp = job.xp;
   if (parkedPerfect) {
     const bonus = Math.round(job.pay * 0.1);
@@ -151,6 +152,7 @@ export function settle(job, now, parkedPerfect) {
     total += bonus;
     xp += 150;
   }
-  if (!late && dmg < 0.01) xp = Math.round(xp * 1.2);
-  return { lines, total, xp, late };
+  const cleanBonus = !late && dmg < 0.01;
+  if (cleanBonus) xp = Math.round(xp * 1.2);
+  return { lines, total, xp, late, parkedPerfect, cleanBonus };
 }
