@@ -1544,7 +1544,7 @@ export class RaceSim {
             r.z = c.z + c.len / 2 + 1.0;
             r.v = c.v + 1;
           }
-        } else if (r.state !== 'mount' && r.state !== 'busted' && r.state !== 'wreck') {
+        } else if (r.state !== 'fly' && r.state !== 'mount' && r.state !== 'busted' && r.state !== 'wreck') {
           if (Math.abs(r.rx - c.x) > c.wid / 2 + 0.3 || Math.abs(dz) > c.len / 2 + 0.5) return false;
           r.state = 'fly';
           r.st = 0;

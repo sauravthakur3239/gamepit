@@ -782,10 +782,11 @@ function callout(text) {
   el.className = 'show';
 }
 function feed(text, cls = '') {
+  const f = $('feed');
+  if (f.firstChild && f.firstChild.textContent === text) return;
   const el = document.createElement('div');
   el.textContent = text;
   if (cls) el.className = cls;
-  const f = $('feed');
   f.prepend(el);
   while (f.children.length > 4) f.lastChild.remove();
   setTimeout(() => el.remove(), 3500);

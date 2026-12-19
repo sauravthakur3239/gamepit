@@ -710,7 +710,7 @@ kbd {
 }
 /* while reversing the rear camera sits bottom centre: lift the interaction prompt above it */
 body:not(.touch) #rearcam:not(.hidden) ~ #hud #prompt {
-  bottom: 222px;
+  bottom: 232px;
 }
 @media (max-width: 1000px) {
   /* not enough room beside the dashboard and minimap: sit above them */
@@ -720,7 +720,7 @@ body:not(.touch) #rearcam:not(.hidden) ~ #hud #prompt {
     bottom: 150px;
   }
   body:not(.touch) #rearcam:not(.hidden) ~ #hud #prompt {
-    bottom: 336px;
+    bottom: 346px;
   }
 }
 @media (max-width: 1120px) {
