@@ -16,13 +16,23 @@ const CATALOG_TTL_MS = 5 * 60 * 1000;
 
 let catalog = null,
   activeGame = null,
+  activeRoom = null,
   gameUrl = '',
   gameOrigin = '',
   fullBleed = false,
   loadStart = 0,
   slowTimer = 0,
+  revealTimer = 0,
+  insetTimers = [],
   loadingGame = false,
   shareResetTimer = 0;
+
+function clearLoadTimers() {
+  clearTimeout(slowTimer);
+  clearTimeout(revealTimer);
+  for (const t of insetTimers) clearTimeout(t);
+  insetTimers = [];
+}
 
 const isSafeColor = (c) => /^#[0-9a-f]{3,8}$/i.test(c || '');
 
@@ -56,13 +66,14 @@ function recordRecent(id) {
 }
 
 function fail(msg, directUrl = '') {
-  clearTimeout(slowTimer);
+  clearLoadTimers();
+  if (!activeGame) showButton(false);
   const err = $('err');
   err.hidden = false;
   const parts = [msg, ' '];
   if (directUrl) {
     const retry = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Retry' });
-    retry.onclick = () => launchGame(activeGame, params.get('room'));
+    retry.onclick = () => launchGame(activeGame, activeRoom);
     parts.push(retry, ' · ');
     parts.push(Object.assign(document.createElement('a'), { href: directUrl, textContent: 'Open directly' }), ' · ');
   }
@@ -72,7 +83,7 @@ function fail(msg, directUrl = '') {
 }
 
 function resetLoader(g) {
-  clearTimeout(slowTimer);
+  clearLoadTimers();
   $('err').hidden = true;
   loadBar.hidden = false;
   loadBar.classList.remove('done', 'loading');
@@ -141,7 +152,8 @@ function launchGame(g, room) {
     return fail('That game has a broken link.');
   }
   if (!/^https?:$/.test(url.protocol)) return fail('That game has a broken link.');
-  if (room && /^[A-Za-z0-9_-]{1,16}$/.test(room)) url.searchParams.set(g.joinParam || 'room', room);
+  activeRoom = room && /^[A-Za-z0-9_-]{1,16}$/.test(room) ? room : null;
+  if (activeRoom) url.searchParams.set(g.joinParam || 'room', activeRoom);
 
   activeGame = g;
   recordRecent(g.id);
@@ -155,6 +167,7 @@ function launchGame(g, room) {
   document.documentElement.style.setProperty('--accent', color);
   $('gTitle').textContent = g.title;
   document.title = `${g.title} · ARCADE`;
+  iframe.title = g.title;
   $('openTab').href = gameUrl;
   renderSwitcher();
 
@@ -167,14 +180,14 @@ function launchGame(g, room) {
 iframe.addEventListener('load', () => {
   if (!loadingGame || !iframe.src || iframe.src === 'about:blank') return;
   loadingGame = false;
-  clearTimeout(slowTimer);
+  clearLoadTimers();
   showButton(true);
   sendInsets();
-  setTimeout(sendInsets, 250);
+  insetTimers = [setTimeout(sendInsets, 250), setTimeout(sendInsets, 1000)];
   loadBar.classList.remove('loading');
   loadBar.classList.add('done');
   const wait = Math.max(0, 350 - (Date.now() - loadStart));
-  setTimeout(() => {
+  revealTimer = setTimeout(() => {
     loader.classList.add('done');
     iframe.focus();
   }, wait);
@@ -341,7 +354,7 @@ let pos = (() => {
   } catch {
     return null;
   }
-})() || { side: 'left', y: 0.12 };
+})() || { side: 'left', y: 0.48 };
 function place(x, y) {
   btn.style.transform = `translate3d(${x}px, ${y}px, 0)`;
 }

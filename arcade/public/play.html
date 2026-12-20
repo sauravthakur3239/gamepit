@@ -386,12 +386,13 @@
         transform: scale(0.97);
       }
       .menu-box .opt-row {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        display: flex;
         gap: 8px;
         margin: 9px 0;
       }
       .menu-box .opt-row .opt {
+        flex: 1;
+        min-width: 0;
         margin: 0;
         padding: 10px 6px;
         font-size: 8.5px;
