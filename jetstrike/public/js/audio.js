@@ -188,6 +188,39 @@ const SOUNDS = {
   lowAmmo: (v) => {
     tone(0.1 * v, 0.025, 1500, 900, 'triangle');
   },
+  swap: (v) => {
+    noise(0.16 * v, 0.05, 1500, 'bandpass', 1.6);
+    noise(0.2 * v, 0.035, 4200, 'highpass', 1.2, 0.07);
+    tone(0.07 * v, 0.05, 340, 520, 'triangle', 0.07);
+  },
+  lead: (v) => {
+    tone(0.13 * v, 0.1, 587, 587, 'triangle');
+    tone(0.13 * v, 0.1, 740, 740, 'triangle', 0.08);
+    tone(0.15 * v, 0.22, 880, 880, 'triangle', 0.16);
+  },
+  leadLost: (v) => {
+    tone(0.14 * v, 0.12, 587, 587, 'triangle');
+    tone(0.14 * v, 0.24, 440, 415, 'triangle', 0.1);
+  },
+  // the final-kill clip rolls, then time stretches
+  replay: (v) => {
+    noise(0.3 * v, 0.35, 900, 'bandpass', 0.8);
+    tone(0.25 * v, 0.4, 70, 45, 'sine');
+  },
+  slowmo: (v) => {
+    tone(0.3 * v, 0.9, 210, 38, 'sine');
+    noise(0.14 * v, 0.8, 420, 'lowpass', 0.8);
+  },
+  win: (v) => {
+    [523, 659, 784].forEach((f, i) => tone(0.14 * v, 0.16, f, f, 'triangle', i * 0.12));
+    for (const f of [523, 784, 1047]) tone(0.1 * v, 0.9, f, f, 'triangle', 0.38);
+    tone(0.2 * v, 0.7, 131, 128, 'sine', 0.38);
+  },
+  matchEnd: (v) => {
+    tone(0.14 * v, 0.2, 392, 392, 'triangle');
+    tone(0.12 * v, 0.7, 330, 326, 'triangle', 0.17);
+    tone(0.16 * v, 0.7, 98, 96, 'sine', 0.17);
+  },
   empty: (v) => {
     tone(0.15 * v, 0.03, 1200, 1200, 'square');
   },

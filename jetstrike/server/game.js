@@ -66,6 +66,8 @@ const MOVE_BANK_MAX = MAX_MOVE_SPEED * 0.4; // px of movement a client can bank 
 const MAX_ACT_AGE = 0.1; // s: oldest a batched action may claim to be
 const ACTIONS = new Set(['fire', 'gren', 'melee', 'reload', 'swap', 'pickup']); // may ride inside a state update
 const FIRE_SLACK = 0.25; // s of fire-rate credit, so network jitter never eats legit shots
+const MELEE_SLACK = 0.2; // same, for melee swings
+const END_TIME = 15; // s between matches: final-kill replay, results and the map vote
 const REJOIN_GRACE = 20; // s a dropped player's slot (and score) is kept for a reconnect
 const AFK_KICK = 300; // s without any input before a human is removed (keeps idle tabs from running rooms all night)
 const fin = (v, d) => (Number.isFinite(+v) && v !== null && v !== '' ? +v : d);
@@ -202,6 +204,10 @@ export class Room {
       hp: MAX_HP,
       kills: 0,
       deaths: 0,
+      dmg: 0, // match stats for the results screen: damage dealt, headshot kills, best run without dying
+      heads: 0,
+      run: 0,
+      best: 0,
       life: 0,
       slots: [null, makeSlot('pistol')],
       cur: 1,
@@ -210,7 +216,7 @@ export class Room {
       lastFire: -9,
       reloadAt: 0,
       reloading: false,
-      lastMelee: -9,
+      meleeAt: 0,
       lastHurt: -9,
       respawnAt: this.now + (bot ? 1.5 : 0.5),
       protUntil: 0,
@@ -351,6 +357,23 @@ export class Room {
       deaths: p.deaths,
     }));
   }
+  // final table: the roster plus each player's match stats
+  standings() {
+    return [...this.players.values()]
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        color: p.color,
+        team: p.team,
+        bot: p.bot,
+        kills: p.kills,
+        deaths: p.deaths,
+        dmg: p.dmg,
+        heads: p.heads,
+        best: p.best,
+      }))
+      .sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+  }
   sendRoster() {
     this.push({ t: 'roster', players: this.roster(), ts: this.teamScores });
   }
@@ -399,7 +422,7 @@ export class Room {
       ts: this.teamScores,
     };
     if (this.state === 'ended') {
-      msg.standings = this.roster().sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+      msg.standings = this.standings();
       msg.winTeam = this.winTeam;
       msg.next = Math.max(0, this.endAt - this.now);
       msg.vote = this.voteSummary();
@@ -719,13 +742,10 @@ export class Room {
     // Shots arrive batched inside state updates (several per update for a minigun or flamer), each
     // saying how many ms before the update it was fired: judge the fire rate on that time, not arrival.
     const t = Math.max(p.lastFire, this.now - Math.max(0, Math.min(MAX_ACT_AGE, (+msg.o || 0) / 1000)));
-    if (w.burst) {
-      if (t - p.lastFire > w.burstDelay * 0.7) p.burstN = 0;
-      const gap = (p.burstN >= w.burst ? w.burstDelay + 1 / w.rate : 1 / w.rate) * 0.7;
-      if (t - p.lastFire < gap) return;
-    } else if (t - p.lastFire < (1 / w.rate) * 0.7) return;
-    // per-shot gaps above allow for jitter; this per-weapon bank holds the *average* to the real
-    // rate (burst pauses included), so steady early shots or swap tricks can't out-fire it
+    if (w.burst && t - p.lastFire > w.burstDelay * 0.7) p.burstN = 0;
+    // This per-weapon bank holds the *average* to the real rate (burst pauses included), so early
+    // shots or swap tricks can't out-fire it. There is deliberately no minimum gap between two shots:
+    // a late packet delivers several updates at once, and the shots inside them are all legitimate.
     const ft = p.fireT.get(s) ?? -9;
     if (t < ft) return;
     if (s.mag <= 0) return;
@@ -882,8 +902,9 @@ export class Room {
   }
 
   melee(p, msg) {
-    if (!p.alive || this.state !== 'playing' || this.now - p.lastMelee < MELEE.cooldown) return;
-    p.lastMelee = this.now;
+    if (!p.alive || this.state !== 'playing' || this.now < p.meleeAt) return;
+    // like fire(): the average is held to the cooldown, but one swing arriving early still counts
+    p.meleeAt = Math.max(p.meleeAt, this.now - MELEE_SLACK) + MELEE.cooldown;
     p.protUntil = 0;
     let a = +msg.a;
     if (!Number.isFinite(a)) a = p.aim;
@@ -912,6 +933,7 @@ export class Room {
     if (attacker && attacker !== o && !this.isEnemy(attacker, o)) return; // no friendly fire
     amount = Math.round(amount);
     if (amount <= 0) return;
+    if (attacker && attacker !== o) attacker.dmg += Math.min(amount, Math.ceil(o.hp)); // overkill doesn't count
     o.hp -= amount;
     o.lastHurt = this.now;
     if (attacker && attacker !== o) {
@@ -936,10 +958,14 @@ export class Room {
     o.alive = false;
     o.hp = 0;
     o.deaths++;
+    o.run = 0;
     o.respawnAt = this.now + RESPAWN_TIME;
     o.reloading = false;
     if (attacker && attacker !== o) {
       attacker.kills++;
+      if (head) attacker.heads++;
+      // a rocket can still score after its owner died: that kill doesn't start a new run
+      if (attacker.alive) attacker.best = Math.max(attacker.best, ++attacker.run);
       if (attacker.alive) this.giveNade(attacker);
       if (this.mode === 'tdm') this.teamScores[attacker.team]++;
     } else if (attacker === o || (!attacker && weapon === 'hazard')) {
@@ -958,9 +984,10 @@ export class Room {
       vk: o.kills,
       ts: this.teamScores,
     });
+    const final = attacker && attacker !== o ? { k: attacker.id, v: o.id, w: weapon, h: head ? 1 : 0 } : null;
     if (this.mode === 'tdm') {
-      if (this.teamScores.some((s) => s >= this.killLimit)) this.endMatch();
-    } else if (attacker && attacker.kills >= this.killLimit) this.endMatch();
+      if (this.teamScores.some((s) => s >= this.killLimit)) this.endMatch(final);
+    } else if (attacker && attacker.kills >= this.killLimit) this.endMatch(final);
   }
 
   impulse(o, vx, vy) {
@@ -1190,23 +1217,32 @@ export class Room {
       else if (b.type === 'rocket')
         this.explode(b.x, b.y, WEAPONS.rocket.radius, b.dmg, owner, 'rocket', b.key, 1, bTeam);
     }
-    this.projs = keep;
+    this.projs = this.state === 'playing' ? keep : []; // the match may have ended on one of these hits
   }
 
   // ---------------------------------------------------------------- match
-  endMatch() {
+  // final: the kill that decided it ({ k, v, w, h }), which clients replay in slow motion; null on time
+  endMatch(final = null) {
     if (this.state !== 'playing') return;
     this.state = 'ended';
-    this.endAt = this.now + 12;
+    this.endAt = this.now + END_TIME;
     this.projs = [];
-    const standings = this.roster().sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+    const standings = this.standings();
     let winTeam = -1;
     if (this.mode === 'tdm')
       winTeam = this.teamScores[0] > this.teamScores[1] ? 0 : this.teamScores[1] > this.teamScores[0] ? 1 : -1;
     this.winTeam = winTeam;
     this.voteOpts = this.pickVoteOptions();
     this.votes.clear();
-    this.push({ t: 'end', standings, next: 12, ts: this.teamScores, winTeam, vote: this.voteSummary() });
+    this.push({
+      t: 'end',
+      standings,
+      next: END_TIME,
+      ts: this.teamScores,
+      winTeam,
+      vote: this.voteSummary(),
+      fk: final || undefined,
+    });
   }
 
   resetMatch() {
@@ -1225,12 +1261,12 @@ export class Room {
     this.map = getMap(nextMap);
     this.votes.clear();
     this.voteOpts = [];
+    this.projs = [];
     this.state = 'playing';
     this.timeLeft = this.matchLength;
     this.teamScores = [0, 0];
     for (const p of this.players.values()) {
-      p.kills = 0;
-      p.deaths = 0;
+      p.kills = p.deaths = p.dmg = p.heads = p.run = p.best = 0;
       p.alive = false;
       p.respawnAt = this.now + 0.2;
     }

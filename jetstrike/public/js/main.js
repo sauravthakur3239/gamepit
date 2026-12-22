@@ -7,6 +7,7 @@ import { controls, ASSIST, bindLabel, padFamily } from './controls.js';
 import { setupControlsUI, openControls, closeControls, controlsOpen, controlsCapturing } from './controls-ui.js';
 import { initAudio, play, setJet, setVolume, suspendAudio, resumeAudio, audio } from './audio.js';
 import * as R from './render.js';
+import { Tape, Replay } from './replay.js';
 import { getMap, MAP_LIST } from '/shared/maps.js';
 import { WEAPONS, GRENADES, NADE_TYPES, MELEE, STUN_MOVE, CAUSE_NAMES, projLife } from '/shared/weapons.js';
 import { muzzle, angleDiff } from '/shared/weapons-util.js';
@@ -164,9 +165,7 @@ for (const id of ['map', 'mode', 'difficulty', 'bots', 'minutes', 'killLimit']) 
 const showMapDesc = () => {
   const id = $('map').value;
   $('mapDesc').textContent = MAP_LIST.find((m) => m.id === id)?.desc || '';
-  const th = getMap(id).theme;
-  $('mapPreview').style.background =
-    `linear-gradient(90deg, ${th.sky[0]} 0%, ${th.sky[1]} 45%, ${th.grass} 72%, ${th.dirt} 100%)`;
+  $('mapPreview').replaceChildren(R.mapThumb(getMap(id)));
 };
 $('map').onchange = showMapDesc;
 showMapDesc();
@@ -423,7 +422,15 @@ function startGame(rejoin = null) {
     kick: { x: 0, y: 0 },
     killMark: 0,
     ammoPop: 0,
-    endT: 0,
+    resultsAt: Infinity, // G.t when the results came up (after the final-kill replay)
+    tape: new Tape(),
+    final: null, // the deciding kill, waiting for its replay
+    replay: null,
+    runs: new Map(),
+    firstKill: false,
+    pointSaid: false,
+    leadId: null,
+    nemesis: null,
     hitMark: 0,
     hitHead: false,
     dmgFlash: 0,
@@ -615,10 +622,20 @@ function setPaused(p) {
   if (G) {
     $('pauseRoom').textContent =
       `Room ${G.room} · ${G.mode === 'tdm' ? 'Team Deathmatch' : 'Free-for-all'} · ${G.map?.name ?? ''}. Friends join with this room code.`;
-    showVoteBar(!p && G.state === 'ended' && !!G.vote);
+    showVoteBar(!p && resultsUp() && !!G.vote);
   }
 }
 
+const mapPics = new Map(); // drawn once per map, then moved into each rebuilt vote card
+function mapPicture(id) {
+  let c = mapPics.get(id);
+  if (!c) {
+    c = R.mapThumb(getMap(id));
+    c.className = 'vc-map';
+    mapPics.set(id, c);
+  }
+  return c;
+}
 function showVoteBar(on) {
   $('voteBar').classList.toggle('hidden', !on);
   document.body.classList.toggle('show-cursor', !!on);
@@ -626,7 +643,7 @@ function showVoteBar(on) {
 }
 
 function castVote(mapId) {
-  if (!G || G.state !== 'ended' || !G.vote || !G.vote.opts.includes(mapId)) return;
+  if (!G || !resultsUp() || !G.vote || !G.vote.opts.includes(mapId)) return;
   if (G.myVote === mapId) return;
   G.myVote = mapId;
   send({ t: 'vote', map: mapId });
@@ -645,7 +662,6 @@ function renderVoteBar() {
   wrap.innerHTML = '';
   opts.forEach((id, idx) => {
     const meta = MAP_LIST.find((m) => m.id === id) || { id, name: id, desc: '' };
-    const th = getMap(id).theme;
     const cnt = counts[idx] || 0;
     const pct = total > 0 ? Math.round((cnt / total) * 100) : 0;
     const btn = document.createElement('button');
@@ -653,7 +669,6 @@ function renderVoteBar() {
     btn.className = 'vote-card' + (G.myVote === id ? ' voted' : '');
     btn.onclick = () => castVote(id);
     btn.innerHTML = `
-      <div class="vc-strip" style="background:linear-gradient(90deg, ${th.sky[0]}, ${th.sky[1]}, ${th.grass})"></div>
       <div class="vc-top">
         <span class="vc-title">${meta.name}</span>
         <span class="vc-badges">${id === current ? '<span class="vc-cur">CURRENT</span>' : ''}<span class="vc-key">${idx + 1}</span></span>
@@ -662,6 +677,7 @@ function renderVoteBar() {
       <div class="vc-foot"><span>${cnt} ${cnt === 1 ? 'vote' : 'votes'}</span><span>${total > 0 ? pct + '%' : ''}</span></div>
       <div class="vc-prog" style="width:${pct}%"></div>
     `;
+    btn.prepend(mapPicture(id));
     wrap.appendChild(btn);
   });
   const again = wrap.children[focusIdx];
@@ -720,11 +736,13 @@ function onMessage(m) {
       G.room = m.room;
       G.ts = m.ts || [0, 0];
       setRoster(m.players);
+      G.firstKill = m.players.some((p) => p.kills > 0);
+      G.leadId = leader();
       for (const pk of m.pickups) G.pickups.set(pk.id, pk);
       if (m.state === 'ended') {
         G.standings = m.standings || null;
         G.winTeam = m.winTeam ?? -1;
-        G.endT = G.t - 1;
+        G.resultsAt = G.t - 1;
         G.endAt = G.t + (m.next ?? 0);
         if (m.vote) {
           G.vote = m.vote;
@@ -796,8 +814,21 @@ const isEnemyId = (id) => id !== G.id && !isMate(id);
 function isEnemyOf(ownerId, id) {
   return G.mode !== 'tdm' || teamOf(ownerId) !== teamOf(id);
 }
+// offset from the listener: the player, or the camera while the final kill is replayed
 function rel(x, y) {
-  return [x - G.me.x, y - G.me.y];
+  const ear = G.replay ? G.cam : G.me;
+  return [x - ear.x, y - ear.y];
+}
+function sfx(name, x, y) {
+  play(name, ...rel(x, y));
+}
+// effects also go on the tape, so the final-kill replay can run them again
+function tapeFx(fn, ...args) {
+  G.tape.fx.push({ t: G.t, fn, args });
+}
+function fx(fn, ...args) {
+  fn(...args);
+  tapeFx(fn, ...args);
 }
 function bodyPos(id) {
   if (id === G.id) return G.me.alive ? G.me : null;
@@ -873,17 +904,16 @@ function onEvent(e) {
       if (e.o === G.id) break;
       const W = WEAPONS[e.w];
       for (const a of e.as) spawnProj(e.w, e.x, e.y, a, e.o, e.o + ':' + e.s, e.vx || 0, e.vy || 0);
-      muzzleFx(e.x, e.y, e.as[0], e.w);
+      fx(muzzleFx, e.x, e.y, e.as[0], e.w);
       const o = G.others.get(e.o);
       if (o) o.recoil = 4;
-      if (W.kind !== 'flame' || Math.random() < 0.2) play(W.snd, ...rel(e.x, e.y));
+      if (W.kind !== 'flame' || Math.random() < 0.2) fx(sfx, W.snd, e.x, e.y);
       break;
     }
     case 'rail':
       if (e.o === G.id) break;
-      G.beams.push({ x0: e.x0, y0: e.y0, x1: e.x1, y1: e.y1, life: 0.35, max: 0.35 });
-      sparks(e.x1, e.y1, '#9be8ff', 10);
-      play('rail', ...rel(e.x0, e.y0));
+      fx(railFx, e.x0, e.y0, e.x1, e.y1);
+      fx(sfx, 'rail', e.x0, e.y0);
       break;
     case 'g':
       if (e.o === G.id) break;
@@ -921,7 +951,7 @@ function onEvent(e) {
       if (e.o === G.id) break;
       const o = G.others.get(e.o);
       if (o) o.meleeT = 0.25;
-      if (o) play('melee', ...rel(o.x, o.y));
+      if (o) fx(sfx, 'melee', o.x, o.y);
       break;
     }
     case 'rm': {
@@ -932,13 +962,11 @@ function onEvent(e) {
     case 'boom': {
       const i = G.projs.findIndex((p) => p.key === e.k);
       if (i >= 0) G.projs.splice(i, 1);
-      if (e.w === 'emp') empFx(e.x, e.y, e.r);
-      else if (e.w === 'plasma') plasmaFx(e.x, e.y, e.r);
-      else explosionFx(e.x, e.y, e.r);
+      fx(e.w === 'emp' ? empFx : e.w === 'plasma' ? plasmaFx : explosionFx, e.x, e.y, e.r);
       break;
     }
     case 'hit': {
-      blood(e.x, e.y, Math.min(14, 4 + e.d / 6));
+      fx(blood, e.x, e.y, Math.min(14, 4 + e.d / 6));
       const tgt = e.id === G.id ? null : G.others.get(e.id);
       if (tgt) tgt.flash = 0.08;
       if (e.by === G.id && e.id !== G.id) {
@@ -959,7 +987,7 @@ function onEvent(e) {
           G.dmgDirs.push({ a: Math.atan2(src.y - me.y, src.x - me.x), t: G.t });
           if (G.dmgDirs.length > 6) G.dmgDirs.shift();
         }
-      } else play('hit', ...rel(e.x, e.y));
+      } else fx(sfx, 'hit', e.x, e.y);
       break;
     }
     case 'heal':
@@ -976,58 +1004,9 @@ function onEvent(e) {
         banner(`Picked up ${WEAPONS[e.w].name}`, '#ffd166', 1.4, 'small');
       }
       break;
-    case 'kill': {
-      const k = G.roster.get(e.k),
-        v = G.roster.get(e.v);
-      if (k) k.kills = e.kk;
-      if (v) {
-        v.deaths = e.vd;
-        v.kills = e.vk;
-      }
-      if (e.ts) G.ts = e.ts;
-      G.feed.push({ k: e.k, v: e.v, w: e.w, h: e.h, t: G.t });
-      if (G.feed.length > 6) G.feed.shift();
-      const vb = e.v === G.id ? (me.alive ? me : null) : G.others.get(e.v);
-      if (vb) {
-        gibs(vb.x, vb.y, colorOf(e.v));
-        addCorpse(vb, colorOf(e.v));
-      }
-      if (e.v === G.id) {
-        me.alive = false;
-        me.deathAt = G.t;
-        me.killer = e.k;
-        me.killW = e.w;
-        me.killH = !!e.h;
-        me.reloadEnd = 0;
-        me.burstLeft = 0;
-        G.streak = 0;
-        me.stunUntil = 0;
-        play('die');
-        input.rumble(1, 0.6, 400);
-        setJet(false);
-      } else if (vb) {
-        play('die', ...rel(vb.x, vb.y));
-        const o = G.others.get(e.v);
-        if (o) {
-          o.alive = false;
-          o.buf.length = 0;
-        }
-      }
-      if (e.k === G.id && e.v !== G.id) {
-        G.streak = G.t - G.lastKillT < 4.5 ? G.streak + 1 : 1;
-        G.lastKillT = G.t;
-        const words = ['', '', 'DOUBLE KILL', 'TRIPLE KILL', 'MULTI KILL', 'RAMPAGE', 'UNSTOPPABLE'];
-        G.killMark = 0.4;
-        if (vb) {
-          part({ type: 'ring', x: vb.x, y: vb.y - 20, life: 0.4, size: 70, color: e.h ? '#ffd23f' : HUD.amber });
-          part({ type: 'glow', x: vb.x, y: vb.y - 20, life: 0.25, size: 80, color: colorOf(e.v) });
-        }
-        banner(`${e.h ? 'Headshot! ' : ''}Eliminated ${nameOf(e.v)}`, e.h ? '#ffd23f' : '#ff6b5b', 2);
-        if (G.streak >= 2) banner(words[Math.min(G.streak, 6)], '#ffb03a', 2.2, 'big');
-        play('kill');
-      }
+    case 'kill':
+      onKill(e);
       break;
-    }
     case 'spawn': {
       if (e.id === G.id) {
         Object.assign(me, {
@@ -1102,21 +1081,22 @@ function onEvent(e) {
       break;
     case 'end':
       G.state = 'ended';
-      G.endT = G.t;
+      G.resultsAt = Infinity;
       G.standings = e.standings;
       G.endAt = G.t + e.next;
       G.ts = e.ts || G.ts;
       G.winTeam = e.winTeam;
       G.projs.length = 0;
       G.myVote = null;
-      if (e.vote) {
-        G.vote = e.vote;
-        showVoteBar(!G.paused);
-      }
+      if (e.vote) G.vote = e.vote;
+      // let the last hit land, show it again, then the results
+      if (e.fk && G.tape.covers(G.t) && !calmMotion.matches && !document.hidden && !G.paused)
+        G.final = { ...e.fk, t: G.t, at: G.t + 0.65 };
+      else showResults();
       break;
     case 'vote':
       G.vote = { opts: e.opts, counts: e.counts, current: e.current };
-      if (G.state === 'ended' && !G.paused) renderVoteBar();
+      if (resultsUp() && !G.paused) renderVoteBar();
       break;
     case 'start':
       G.state = 'playing';
@@ -1125,6 +1105,12 @@ function onEvent(e) {
       G.ts = [0, 0];
       G.vote = null;
       G.myVote = null;
+      G.final = G.replay = null;
+      G.resultsAt = Infinity;
+      G.tape.clear();
+      G.runs.clear();
+      G.firstKill = G.pointSaid = false;
+      G.leadId = G.nemesis = null;
       G.streak = 0;
       G.lastKillT = -9;
       G.hitMark = 0;
@@ -1150,6 +1136,171 @@ function onEvent(e) {
       break;
   }
 }
+
+function onKill(e) {
+  const me = G.me,
+    scored = !!e.k && e.k !== e.v,
+    mine = scored && e.k === G.id,
+    k = G.roster.get(e.k),
+    v = G.roster.get(e.v);
+  if (k) k.kills = e.kk;
+  if (v) {
+    v.deaths = e.vd;
+    v.kills = e.vk;
+  }
+  if (e.ts) G.ts = e.ts;
+  G.feed.push({ k: e.k, v: e.v, w: e.w, h: e.h, t: G.t });
+  if (G.feed.length > 6) G.feed.shift();
+  // kills since each player last died, for the callouts
+  const ended = G.runs.get(e.v) || 0;
+  G.runs.set(e.v, 0);
+  if (scored) G.runs.set(e.k, (G.runs.get(e.k) || 0) + 1);
+  const revenge = mine && G.nemesis === e.v;
+  if (revenge) G.nemesis = null;
+
+  const vb = e.v === G.id ? (me.alive ? me : null) : G.others.get(e.v);
+  if (vb) fx(deathFx, vb.x, vb.y, vb.vx, vb.vy, vb.aim, colorOf(e.v));
+  if (e.v === G.id) {
+    const ko = scored ? G.others.get(e.k) : null;
+    if (vb) tapeFx(sfx, 'die', vb.x, vb.y);
+    me.alive = false;
+    me.deathAt = G.t;
+    me.killer = e.k;
+    me.killW = e.w;
+    me.killH = !!e.h;
+    me.killerHp = ko?.alive ? (ko.buf[ko.buf.length - 1]?.hp ?? ko.hp) : 0;
+    me.reloadEnd = 0;
+    me.burstLeft = 0;
+    me.stunUntil = 0;
+    G.streak = 0;
+    if (scored) G.nemesis = e.k;
+    play('die');
+    input.rumble(1, 0.6, 400);
+    setJet(false);
+  } else if (vb) {
+    fx(sfx, 'die', vb.x, vb.y);
+    vb.alive = false;
+    vb.buf.length = 0;
+  }
+  if (mine) {
+    G.streak = G.t - G.lastKillT < 4.5 ? G.streak + 1 : 1;
+    G.lastKillT = G.t;
+    const words = ['', '', 'DOUBLE KILL', 'TRIPLE KILL', 'MULTI KILL', 'RAMPAGE', 'UNSTOPPABLE'];
+    G.killMark = 0.4;
+    if (vb) {
+      part({ type: 'ring', x: vb.x, y: vb.y - 20, life: 0.4, size: 70, color: e.h ? '#ffd23f' : HUD.amber });
+      part({ type: 'glow', x: vb.x, y: vb.y - 20, life: 0.25, size: 80, color: colorOf(e.v) });
+    }
+    banner(`${e.h ? 'Headshot! ' : ''}Eliminated ${nameOf(e.v)}`, e.h ? '#ffd23f' : '#ff6b5b', 2);
+    if (G.streak >= 2) banner(words[Math.min(G.streak, 6)], '#ffb03a', 2.2, 'big');
+    play('kill');
+  }
+  callout(e, scored, mine, revenge, ended);
+}
+
+// The player or team in front, or null while it's level
+function leader() {
+  if (G.mode === 'tdm') return G.ts[0] === G.ts[1] ? null : G.ts[0] > G.ts[1] ? 0 : 1;
+  let best = null,
+    top = 0;
+  for (const p of G.roster.values()) {
+    if (p.kills > top) {
+      top = p.kills;
+      best = p.id;
+    } else if (p.kills === top) best = null;
+  }
+  return best;
+}
+// One extra line per kill at most: what it meant for the match, most important first
+function callout(e, scored, mine, revenge, ended) {
+  const tdm = G.mode === 'tdm',
+    us = tdm ? teamOf(G.id) : G.id,
+    was = G.leadId,
+    now = leader(),
+    first = scored && !G.firstKill;
+  if (scored) G.firstKill = true;
+  if (now !== null) G.leadId = now;
+  const top = tdm ? Math.max(...G.ts) : Math.max(0, ...[...G.roster.values()].map((p) => p.kills));
+  const point = !G.pointSaid && top === G.killLimit - 1 && now !== null;
+  if (point) G.pointSaid = true;
+  const who = now === null ? '' : tdm ? `${TEAM_NAMES[now]} team` : nameOf(now);
+  const say = (text, color, snd) => {
+    banner(text, color, 2.2, 'small');
+    if (snd) play(snd);
+  };
+  if (point)
+    say(now === us ? 'Match point, one more to win' : `Match point for ${who}`, now === us ? '#ffd23f' : '#ff6b5b', 'lead'); // prettier-ignore
+  else if (first) say(mine ? 'First blood' : `First blood to ${nameOf(e.k)}`, mine ? '#ffd23f' : HUD.soft, 'lead');
+  else if (now !== null && now !== was && now === us)
+    say(tdm ? 'Your team takes the lead' : 'You take the lead', '#ffd23f', 'lead'); // prettier-ignore
+  else if (now !== null && now !== was && was === us) say(`${who} takes the lead`, '#ff6b5b', 'leadLost');
+  else if (revenge) say('Revenge', HUD.soft);
+  else if (mine && ended >= 4) say(`Ended a run of ${ended}`, HUD.soft);
+  else if (mine && G.runs.get(G.id) % 5 === 0) say(`${G.runs.get(G.id)} kills without dying`, '#ffd23f', 'lead');
+}
+
+// =================================================================== FINAL KILL AND RESULTS
+const calmMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const resultsUp = () => G.state === 'ended' && G.t >= G.resultsAt;
+function showResults() {
+  G.final = G.replay = null;
+  G.resultsAt = G.t;
+  showVoteBar(!G.paused && !!G.vote);
+  const won = G.mode === 'tdm' ? G.winTeam === teamOf(G.id) : G.standings?.[0]?.id === G.id;
+  play(won ? 'win' : 'matchEnd');
+}
+function startReplay() {
+  G.replay = new Replay(G.tape, G.final);
+  G.final = null;
+  // the clip brings its own effects
+  G.parts.length = G.beams.length = G.corpses.length = G.banners.length = 0;
+  G.shake = G.kick.x = G.kick.y = 0;
+  aimReplay(1);
+  play('replay');
+}
+// moves the clip on by real time dt; returns the (slowed) match time that passed
+function stepReplay(dt) {
+  const r = G.replay,
+    wasSlow = r.slow,
+    d = r.step(dt);
+  for (const e of r.due()) e.fn(...e.args);
+  if (r.slow && !wasSlow) play('slowmo');
+  if (!r.killed && r.t >= r.kill.t) {
+    r.killed = true;
+    addShake(9);
+    play('kill');
+    if (r.pos.v) part({ type: 'ring', x: r.pos.v.x, y: r.pos.v.y - 10, life: 0.4, size: 110, color: HUD.amber });
+  }
+  for (const b of r.bodies) if (b.jet) jetFx(b.x, b.y, b.aim, 0.45 * d * 60, b.jetA);
+  aimReplay(Math.min(1, dt * 8));
+  return d;
+}
+// Camera: starts between the two of them and closes in on the victim. On a long shot it stays with the
+// killer, then swings across quickly, so the clip never lingers on the empty space in between.
+function aimReplay(f) {
+  const r = G.replay,
+    v = r.pos.v || r.pos.k || G.cam,
+    k = r.pos.k || v,
+    dist = Math.hypot(v.x - k.x, v.y - k.y),
+    far = Math.max(0, Math.min(1, (dist - 650) / 350)),
+    run = Math.max(0, Math.min(1, (r.t - r.from) / Math.max(0.1, r.kill.t - 0.4 - r.from))),
+    p = run + (Math.max(0, Math.min(1, (run - 0.5) / 0.22)) - run) * far,
+    from = 0.5 - 0.45 * far,
+    to = 1 - Math.min(0.15, 90 / Math.max(1, dist)),
+    mix = from + (to - from) * p * p * (3 - 2 * p);
+  G.cam.x += (k.x + (v.x - k.x) * mix - G.cam.x) * f;
+  G.cam.y += (k.y + (v.y - k.y) * mix - G.cam.y) * f;
+  const want = r.t > r.kill.t - 0.42 ? 720 : Math.max(820, Math.min(VIEW_W, dist * 1.2 + 320));
+  G.viewW += (want - G.viewW) * Math.min(1, f * 0.8);
+}
+// not in the first moments: people are still clicking away when the match ends
+function skipReplay() {
+  if (G?.replay && G.replay.age > 0.8 && !G.paused && !G.chatOpen) showResults();
+}
+addEventListener('pointerdown', skipReplay);
+addEventListener('keydown', (e) => {
+  if (e.code === 'Space' || e.code === 'Enter') skipReplay();
+});
 
 // =================================================================== FX
 function addShake(v) {
@@ -1367,10 +1518,10 @@ function explosionFx(x, y, r) {
       col: true,
     });
   }
-  G.world.addDecal('scorch', x, y, r * 0.45);
-  const d = Math.hypot(x - G.me.x, y - G.me.y);
+  if (!G.replay) G.world.addDecal('scorch', x, y, r * 0.55);
+  const d = Math.hypot(...rel(x, y));
   addShake(Math.max(0, 18 - d / 40));
-  if (d < 500) input.rumble(Math.max(0.2, 1 - d / 500), 0.6, 300);
+  if (d < 500 && !G.replay) input.rumble(Math.max(0.2, 1 - d / 500), 0.6, 300);
   play('boom', ...rel(x, y));
 }
 function plasmaFx(x, y, r) {
@@ -1393,6 +1544,14 @@ function plasmaFx(x, y, r) {
   }
   play('plasmahit', ...rel(x, y));
 }
+function railFx(x0, y0, x1, y1) {
+  G.beams.push({ x0, y0, x1, y1, life: 0.35, max: 0.35 });
+  sparks(x1, y1, '#9be8ff', 10);
+}
+function deathFx(x, y, vx, vy, aim, color) {
+  gibs(x, y, color);
+  addCorpse({ x, y, vx, vy, aim }, color);
+}
 function empFx(x, y, r) {
   part({ type: 'glow', x, y, life: 0.3, size: r * 1.4, color: '#5fd0ff' });
   part({ type: 'ring', x, y, life: 0.45, size: r * 1.3, color: '#bdeeff' });
@@ -1407,7 +1566,7 @@ function empFx(x, y, r) {
       size: r * 0.8,
       color: '#a8e8ff',
     });
-  const d = Math.hypot(x - G.me.x, y - G.me.y);
+  const d = Math.hypot(...rel(x, y));
   addShake(Math.max(0, 8 - d / 60));
   play('emp', ...rel(x, y));
 }
@@ -1480,10 +1639,10 @@ function swapTo(c) {
   me.burstLeft = 0;
   me.nextFire = Math.max(me.nextFire, G.t + 0.15);
   act({ t: 'swap', c });
-  play('reload');
+  play('swap');
 }
 
-function tryFire(inp) {
+function tryFire(inp, dt) {
   const me = G.me,
     s = me.slots[me.cur];
   if (!s) return;
@@ -1500,11 +1659,14 @@ function tryFire(inp) {
     else if (inp.firePress) play('empty');
     return;
   }
+  // Count from when this shot was due, not from this frame: rounding every shot up to the next frame
+  // made fast guns slower on slow screens (the flamer fired 20 a second at 60 fps instead of 28).
+  const due = Math.max(me.nextFire, G.t - Math.min(dt, 0.05));
   if (W.burst) {
     if (me.burstLeft <= 0) me.burstLeft = W.burst;
     me.burstLeft--;
-    me.nextFire = G.t + (me.burstLeft > 0 ? 1 / W.rate : W.burstDelay + 1 / W.rate);
-  } else me.nextFire = G.t + 1 / W.rate;
+    me.nextFire = due + (me.burstLeft > 0 ? 1 / W.rate : W.burstDelay + 1 / W.rate);
+  } else me.nextFire = due + 1 / W.rate;
   me.fireBuf = 0;
   s.mag--;
   me.lastFire = G.t;
@@ -1530,11 +1692,10 @@ function tryFire(inp) {
       t = tt < 0 ? 1 : tt;
     const x1 = ox + (ex - ox) * t,
       y1 = oy + (ey - oy) * t;
-    G.beams.push({ x0: ox, y0: oy, x1, y1, life: 0.35, max: 0.35 });
+    fx(railFx, ox, oy, x1, y1);
     part({ type: 'ring', x: ox, y: oy, life: 0.16, size: 22, color: '#9be8ff' });
-    sparks(x1, y1, '#9be8ff', 10);
     act({ t: 'fire', w: s.id, x: +ox.toFixed(1), y: +oy.toFixed(1), a: +a.toFixed(4), s: seq });
-    muzzleFx(ox, oy, a, s.id);
+    fx(muzzleFx, ox, oy, a, s.id);
   } else {
     const as = [];
     for (let i = 0; i < W.pellets; i++) as.push(a + (Math.random() * 2 - 1) * W.spread);
@@ -1548,9 +1709,12 @@ function tryFire(inp) {
       as: as.map((v) => +v.toFixed(4)),
       s: seq,
     });
-    muzzleFx(ox, oy, a, s.id);
+    fx(muzzleFx, ox, oy, a, s.id);
   }
-  if (W.kind !== 'flame' || Math.random() < 0.25) play(W.snd);
+  if (W.kind !== 'flame' || Math.random() < 0.25) {
+    play(W.snd);
+    tapeFx(sfx, W.snd, ox, oy);
+  }
   if (W.mag >= 6 && s.mag > 0 && s.mag <= Math.ceil(W.mag * 0.25)) play('lowAmmo');
   if (s.id === 'shotgun' || s.id === 'rocket') {
     me.vx -= Math.cos(a) * 160;
@@ -1696,13 +1860,21 @@ function fixedStep(inp) {
       part({ type: 'glow', x, y, vy: -30 - Math.random() * 40, life: 0.6, size: 6, color: G.theme.hazard });
   }
   stepProjectiles(dt);
-  const parts = G.parts;
+  stepFx(dt);
+}
+
+// particles, beams, bodies on the floor and burn marks (the replay runs these in slow motion)
+function stepFx(dt) {
+  const map = G.map,
+    parts = G.parts,
+    ticks = dt / STEP;
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
     p.life -= dt;
     p.vy += p.grav * dt;
-    p.vx *= p.drag;
-    p.vy *= p.drag;
+    const drag = ticks === 1 ? p.drag : p.drag ** ticks;
+    p.vx *= drag;
+    p.vy *= drag;
     const nx = p.x + p.vx * dt,
       ny = p.y + p.vy * dt;
     if (p.col && solidPx(map, nx, ny)) {
@@ -1926,6 +2098,24 @@ function liveBodies() {
   return liveList;
 }
 
+// everyone alive, as the tape wants them
+function tapeBodies() {
+  const me = G.me,
+    out = [];
+  for (const o of G.others.values()) if (o.alive) out.push(o);
+  if (me.alive)
+    out.push({
+      ...me,
+      id: G.id,
+      jet: me.jetting,
+      w: me.slots[me.cur]?.id,
+      reloading: !!me.reloadEnd,
+      flash: 0,
+      stun: G.t < me.stunUntil,
+    });
+  return out;
+}
+
 function updateOthers(dt) {
   const rt = performance.now() - INTERP_MS;
   for (const o of G.others.values()) {
@@ -2082,10 +2272,11 @@ function frame(nowMs) {
       me.prot = false;
       act({ t: 'melee', a: +me.aim.toFixed(4) });
       play('melee');
+      tapeFx(sfx, 'melee', me.x, me.y);
     }
-    tryFire(inp);
+    tryFire(inp, dt);
   }
-  if (G.state === 'ended' && !G.paused && !G.chatOpen && G.vote) {
+  if (resultsUp() && !G.paused && !G.chatOpen && G.vote) {
     if (inp.vote >= 0 && inp.vote < G.vote.opts.length) castVote(G.vote.opts[inp.vote]);
     overlayNav($('voteBar'));
   }
@@ -2109,15 +2300,23 @@ function frame(nowMs) {
   me.meleeT = Math.max(0, me.meleeT - dt);
   me.recoil = Math.max(0, me.recoil - dt * 40);
 
-  G.acc += dt;
-  let steps = 0;
-  while (G.acc >= STEP && steps < 8) {
-    fixedStep(active ? inp : { mx: 0, jet: false, down: false });
-    G.acc -= STEP;
-    steps++;
+  if (G.final && G.t >= G.final.at) startReplay();
+  if (G.replay) {
+    stepFx(stepReplay(dt));
+    if (inp.firePress && input.device === 'pad') skipReplay();
+    if (G.replay && (G.replay.done || document.hidden)) showResults();
+  } else {
+    G.acc += dt;
+    let steps = 0;
+    while (G.acc >= STEP && steps < 8) {
+      fixedStep(active ? inp : { mx: 0, jet: false, down: false });
+      G.acc -= STEP;
+      steps++;
+    }
+    if (steps === 8) G.acc = 0;
   }
-  if (steps === 8) G.acc = 0;
   updateOthers(dt);
+  if ((G.state === 'playing' || G.final) && G.tape.wants(G.t)) G.tape.record(G.t, tapeBodies(), G.projs);
 
   // Position updates: 30 a second while anything changes, 4 a second when standing still.
   // (Every message a player sends counts toward the server's free daily allowance.)
@@ -2162,7 +2361,7 @@ function frame(nowMs) {
   }
   if (nowMs - G.lastPingAt >= 2000) {
     G.lastPingAt = nowMs;
-    send({ t: 'ping', c: nowMs, r: G.ping || 0 });
+    send({ t: 'ping', c: performance.now(), r: G.ping || 0 });
   }
   if (G.state === 'playing' && G.timeLeft > 0 && G.timeLeft <= 5) {
     const sec = Math.ceil(G.timeLeft);
@@ -2174,7 +2373,7 @@ function frame(nowMs) {
 
   const W = curW();
   const scoped = active && W?.scope && inp.zoom;
-  G.viewW += ((scoped ? SCOPE_W : VIEW_W) - G.viewW) * Math.min(1, dt * 6);
+  if (!G.replay) G.viewW += ((scoped ? SCOPE_W : VIEW_W) - G.viewW) * Math.min(1, dt * 6);
   const alpha = G.acc / STEP;
   const rx = me.px + (me.x - me.px) * alpha,
     ry = me.py + (me.y - me.py) * alpha;
@@ -2205,9 +2404,11 @@ function frame(nowMs) {
       ty = k.y;
     }
   }
-  const camK = me.alive ? 7 : 2.5;
-  G.cam.x += (tx - G.cam.x) * Math.min(1, dt * camK);
-  G.cam.y += (ty - G.cam.y) * Math.min(1, dt * camK);
+  if (!G.replay) {
+    const camK = me.alive ? 7 : 2.5;
+    G.cam.x += (tx - G.cam.x) * Math.min(1, dt * camK);
+    G.cam.y += (ty - G.cam.y) * Math.min(1, dt * camK);
+  }
   G.shake = Math.max(0, G.shake - dt * 30);
   const kd = Math.exp(-dt * 16);
   G.kick.x *= kd;
@@ -2249,7 +2450,9 @@ function draw(inp, rx, ry, scoped) {
   const viewH = CH / scale;
   world.setScale(CW / VIEW_W);
   let cx = Math.max(G.viewW / 2, Math.min(map.pw - G.viewW / 2, G.cam.x));
-  let cy = Math.max(viewH / 2, Math.min(map.ph - viewH / 2, G.cam.y));
+  // the replay's film bars cover the top and bottom: let the camera go that much further
+  const bars = G.replay ? (filmBar(innerHeight) * dpr) / scale : 0;
+  let cy = Math.max(viewH / 2 - bars, Math.min(map.ph - viewH / 2 + bars, G.cam.y));
   if (G.viewW > map.pw) cx = map.pw / 2;
   if (viewH > map.ph) cy = map.ph / 2;
   G.view = { cx, cy, scale };
@@ -2294,9 +2497,21 @@ function draw(inp, rx, ry, scoped) {
       t,
       true,
     );
-  for (const o of G.others.values())
-    if (o.alive && o.x > x0 - 60 && o.x < x1 + 60 && o.y > y0 - 80 && o.y < y1 + 60) R.drawSoldier(ctx, o, t, false);
-  if (me.alive) {
+  const rp = G.replay;
+  if (rp)
+    for (const b of rp.bodies) {
+      // only the two that matter are named
+      b.name = b.id !== rp.kill.k && b.id !== rp.kill.v ? '' : b.id === G.id ? 'You' : nameOf(b.id);
+      b.color = colorOf(b.id);
+      R.drawSoldier(ctx, b, t, false);
+    }
+  else
+    for (const o of G.others.values()) {
+      if (!o.alive || o.x < x0 - 60 || o.x > x1 + 60 || o.y < y0 - 80 || o.y > y1 + 60) continue;
+      o.lead = G.mode !== 'tdm' && o.id === G.leadId;
+      R.drawSoldier(ctx, o, t, false);
+    }
+  if (me.alive && !rp) {
     R.drawSoldier(
       ctx,
       {
@@ -2322,7 +2537,8 @@ function draw(inp, rx, ry, scoped) {
       true,
     );
   }
-  for (const b of G.projs) if (b.x > x0 && b.x < x1 && b.y > y0 && b.y < y1) R.drawProjectile(ctx, b, t);
+  for (const b of rp ? rp.projs : G.projs)
+    if (b.x > x0 && b.x < x1 && b.y > y0 && b.y < y1) R.drawProjectile(ctx, b, t);
   ctx.globalAlpha = 1;
   R.drawParticles(ctx, G.parts);
   for (const bm of G.beams) R.drawBeam(ctx, bm);
@@ -2421,8 +2637,12 @@ function drawHUD(inp, chx, chy, scale, cx, cy) {
     t = G.t;
   let W = innerWidth,
     H = innerHeight;
-  const ended = G.state === 'ended';
+  const ended = resultsUp();
   drawGrade(W, H);
+  if (G.replay) {
+    drawReplayHud(W, H);
+    return;
+  }
   const low = me.alive ? Math.max(0, (40 - me.hp) / 40) : 0;
   const vg = Math.max(G.dmgFlash, low * (0.5 + 0.2 * Math.sin(t * 5)));
   if (vg > 0.01) {
@@ -2466,7 +2686,7 @@ function drawHUD(inp, chx, chy, scale, cx, cy) {
     ctx.restore();
   }
   // teammate markers at the screen edge (ray-clamped inside safe area so angles stay accurate)
-  if (G.mode === 'tdm') {
+  if (G.mode === 'tdm' && !ended) {
     const cx0 = safe.l + (W - safe.l - safe.r) / 2,
       cy0 = safe.t + (H - safe.t - safe.b) / 2;
     const hw = Math.max(40, (W - safe.l - safe.r) / 2 - 22),
@@ -3066,9 +3286,18 @@ function drawDeathCard(me, t, W, H) {
   ctx.restore();
   if (me.deathAt) {
     if (cause) {
+      // what got you, and how close you came to getting them
+      const how = `${cause}${me.killH ? ', headshot' : ''}`,
+        hp = byOther && me.killerHp > 0 ? `${Math.ceil(me.killerHp)} health left` : '';
       ctx.font = `600 15px ${FU}`;
+      const w1 = ctx.measureText(how).width,
+        gap = hp ? 14 : 0,
+        sx = -(w1 + gap + ctx.measureText(hp).width) / 2;
+      ctx.textAlign = 'left';
       ctx.fillStyle = HUD.paint;
-      ctx.fillText(`${cause}${me.killH ? ', headshot' : ''}`, 0, y0 + 96);
+      ctx.fillText(how, sx, y0 + 96);
+      ctx.fillStyle = HUD.hp(me.killerHp);
+      ctx.fillText(hp, sx + w1 + gap, y0 + 96);
     }
     const left = Math.max(0, 3 - (t - me.deathAt)),
       bw = Math.min(260, room - 80),
@@ -3257,30 +3486,122 @@ function drawCompactStatus(me, s, o, t, y) {
 }
 
 // Tab scoreboard, and the match-over results screen
+// Final-kill replay: film bars with who got whom; the line across the lower bar is the clip's progress
+const filmBar = (H) => Math.max(40, Math.min(84, H * 0.12));
+function drawReplayHud(W, H) {
+  const r = G.replay,
+    { k, v, w, h } = r.kill,
+    inK = 1 - (1 - Math.min(1, r.age / 0.3)) ** 3,
+    bh = filmBar(H),
+    pad = Math.max(16, W * 0.025),
+    L = safe.l + pad,
+    Rt = W - safe.r - pad;
+  // cut in from black, and a flash as the kill lands
+  const flash = r.killed ? Math.max(0, 1 - (r.t - r.kill.t) / 0.1) * 0.35 : 0;
+  if (r.age < 0.25 || flash > 0) {
+    ctx.fillStyle = flash > 0 ? `rgba(255,244,220,${flash})` : `rgba(0,0,0,${1 - r.age / 0.25})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+  const top = -bh * (1 - inK),
+    bot = H - bh * inK;
+  ctx.fillStyle = '#07090d';
+  ctx.fillRect(0, top, W, bh);
+  ctx.fillRect(0, bot, W, bh + 1);
+  ctx.fillStyle = 'rgba(238,232,220,0.14)';
+  ctx.fillRect(0, bot, W, 2);
+  ctx.fillStyle = HUD.amber;
+  ctx.fillRect(0, bot, W * r.progress, 2);
+
+  ctx.textBaseline = 'middle';
+  const fs = Math.round(bh * 0.52),
+    small = Math.round(Math.max(13, bh * 0.24)),
+    lean = (text, x, y, col, size) => {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.transform(1, 0, -0.14, 1, 0, 0);
+      ctx.font = `900 ${size}px ${FD}`;
+      ctx.fillStyle = col;
+      ctx.fillText(text, 0, 0);
+      const tw = ctx.measureText(text).width;
+      ctx.restore();
+      return tw;
+    };
+  ctx.textAlign = 'left';
+  lean('Final kill', L, top + bh / 2 + 1, HUD.amber, fs);
+  ctx.textAlign = 'right';
+  ctx.font = `600 ${small}px ${FU}`;
+  if (r.age > 0.8) {
+    ctx.fillStyle = HUD.muted;
+    const dev = input.device;
+    ctx.fillText(dev === 'touch' ? 'Tap to skip' : dev === 'pad' ? 'Fire to skip' : 'Click to skip', Rt, top + bh / 2);
+  }
+  const cause = `${CAUSE_NAMES[w] || WEAPONS[w]?.name || ''}${h ? ', headshot' : ''}`,
+    y = bot + bh / 2 + 1;
+  ctx.fillStyle = HUD.paint;
+  ctx.fillText(cause, Rt, y);
+  const room = Rt - L - ctx.measureText(cause).width - 24;
+  const a = k === G.id ? 'You' : nameOf(k),
+    b = v === G.id ? 'you' : nameOf(v);
+  // shrink long names instead of running into the weapon
+  ctx.font = `900 ${fs}px ${FD}`;
+  const need = ctx.measureText(a + b).width + bh * 1.4;
+  const ns = Math.max(14, Math.floor(fs * Math.min(1, room / need)));
+  ctx.textAlign = 'left';
+  let x = L + lean(a, L, y, colorOf(k), ns) + bh * 0.18;
+  ctx.font = `600 ${small}px ${FU}`;
+  ctx.fillStyle = HUD.muted;
+  ctx.fillText('took out', x, y);
+  x += ctx.measureText('took out').width + bh * 0.2;
+  lean(b, x, y, colorOf(v), ns);
+  ctx.textBaseline = 'alphabetic';
+}
+
+// up to three things worth a mention, from the final table
+function awards(list) {
+  const best = (f) => list.reduce((a, p) => ((p[f] || 0) > (a?.[f] || 0) ? p : a), null);
+  const dmg = best('dmg'),
+    heads = best('heads'),
+    run = best('best');
+  const out = [];
+  if (dmg) out.push({ p: dmg, what: 'Most damage', n: dmg.dmg.toLocaleString('en') });
+  if (heads) out.push({ p: heads, what: 'Most headshots', n: String(heads.heads) });
+  if (run?.best > 1) out.push({ p: run, what: 'Longest run', n: `${run.best} kills` });
+  return out;
+}
+
+const shortScreen = matchMedia('(max-height: 520px) and (min-width: 600px)'); // same query as the vote bar in style.css
 function drawScoreboard() {
-  const W = innerWidth - safe.l - safe.r,
+  const fullW = innerWidth - safe.l - safe.r,
     H = innerHeight - safe.t - safe.b; // drawn inside the HUD's safe-area offset
-  const ended = G.state === 'ended';
+  const ended = resultsUp();
   const list =
     ended && G.standings
       ? G.standings
       : [...G.roster.values()].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
   const tdm = G.mode === 'tdm';
-  const age = ended ? G.t - G.endT : 9;
+  const age = ended ? G.t - G.resultsAt : 9;
   if (ended) {
     ctx.fillStyle = `rgba(6,9,13,${0.6 * Math.min(1, age * 3)})`;
     ctx.fillRect(-safe.l, -safe.t, innerWidth, innerHeight);
   }
   const groups = tdm ? [0, 1].map((tm) => list.filter((p) => p.team === tm)) : [list];
-  const rowH = 30;
+  // landscape phones: the vote sits beside the table instead of under it, so the table can be read
+  const vote = ended && G.vote ? $('voteBar') : null,
+    side = !!vote && shortScreen.matches,
+    tight = ended && shortScreen.matches;
+  const W = side ? fullW - vote.offsetWidth - 12 : fullW;
+  const rowH = tight ? 27 : 30;
   const rows = groups.reduce((a, g) => a + g.length, 0) + (tdm ? 2 : 0);
-  const headH = ended ? 104 : 78;
-  const pw = Math.min(640, W - 40),
-    ph = headH + 30 + rows * rowH + 14;
-  const voteH = ended && G.vote ? $('voteBar').offsetHeight + 28 : 0;
-  const availH = H - voteH;
+  const headH = ended ? (tight ? 86 : 104) : 78;
+  const availH = H - (vote && !side ? vote.offsetHeight + 28 : 0);
+  const pw = Math.min(640, W - (side ? 20 : 40));
+  let ph = headH + 30 + rows * rowH + 14;
+  const prizes = ended && G.standings ? awards(list) : [],
+    prizeH = 62;
+  const showPrizes = prizes.length > 0 && pw > 420 && ph + prizeH < (availH - 16) * 1.12;
+  if (showPrizes) ph += prizeH;
   const x = W / 2 - pw / 2;
-  let y = Math.max(16, (availH - ph) / 2);
+  let y = Math.max(tight ? 8 : 16, (availH - ph) / 2);
   const fit = Math.min(1, (availH - 16) / ph);
   ctx.save();
   if (fit < 1) {
@@ -3324,11 +3645,11 @@ function drawScoreboard() {
     }
     const k = Math.min(1, Math.max(0, age - 0.1) / 0.22);
     ctx.save();
-    ctx.translate(W / 2, y + 60);
+    ctx.translate(W / 2, y + (tight ? 48 : 60));
     const sc = 1 + (1 - k) ** 2 * 0.7;
     ctx.scale(sc, sc);
     ctx.transform(1, 0, -0.14, 1, 0, 0);
-    let fs = 50;
+    let fs = tight ? 42 : 50;
     ctx.font = `900 ${fs}px ${FD}`;
     const tw = ctx.measureText(title).width;
     if (tw > pw - 40) {
@@ -3364,10 +3685,11 @@ function drawScoreboard() {
     ctx.textAlign = 'left';
     ctx.font = `700 16px ${FU}`;
     ctx.fillStyle = myRank === 1 || (tdm && teamOf(G.id) === G.winTeam) ? '#ffd23f' : HUD.paint;
-    ctx.fillText(you, sx, y + 88);
+    const ly = y + (tight ? 73 : 88);
+    ctx.fillText(you, sx, ly);
     ctx.font = `600 15px ${FU}`;
     ctx.fillStyle = HUD.muted;
-    ctx.fillText(next, sx + w1 + gap, y + 88);
+    ctx.fillText(next, sx + w1 + gap, ly);
   } else {
     ctx.font = `800 32px ${FD}`;
     ctx.fillStyle = HUD.amber;
@@ -3380,9 +3702,13 @@ function drawScoreboard() {
       y + 66,
     );
   }
-  const cK = x + pw - 172,
-    cD = x + pw - 100,
-    cR = x + pw - 24;
+  // the final table also has damage dealt
+  const showDmg = ended && !!G.standings && pw > 420,
+    col = tight ? 62 : 74,
+    cDmg = x + pw - 24,
+    cR = showDmg ? cDmg - col - 6 : cDmg,
+    cD = cR - col,
+    cK = cD - col;
   let ry = y + headH;
   ctx.font = `600 13px ${FU}`;
   ctx.fillStyle = HUD.dim;
@@ -3392,6 +3718,7 @@ function drawScoreboard() {
   ctx.fillText('Kills', cK, ry + 16);
   ctx.fillText('Deaths', cD, ry + 16);
   ctx.fillText('K/D', cR, ry + 16);
+  if (showDmg) ctx.fillText('Damage', cDmg, ry + 16);
   ctx.fillStyle = 'rgba(238,232,220,0.1)';
   ctx.fillRect(x + 16, ry + 24, pw - 32, 1);
   ry += 30;
@@ -3443,12 +3770,36 @@ function drawScoreboard() {
       ctx.fillStyle = HUD.muted;
       ctx.fillText(String(p.deaths), cD, mid + 1);
       const kd = (p.kills / Math.max(1, p.deaths)).toFixed(2);
-      ctx.fillStyle = p.kills >= p.deaths ? '#7ee08a' : HUD.muted;
+      ctx.fillStyle = p.kills > 0 && p.kills >= p.deaths ? '#7ee08a' : HUD.muted;
       ctx.fillText(kd, cR, mid + 1);
+      if (showDmg) {
+        ctx.fillStyle = HUD.paint;
+        ctx.fillText(String(p.dmg ?? 0), cDmg, mid + 1);
+      }
       ctx.restore();
       ry += rowH;
     }
   });
+  if (showPrizes) {
+    ctx.globalAlpha = baseA * Math.max(0, Math.min(1, (age - 0.5 - rowI * 0.045) / 0.25));
+    ctx.fillStyle = 'rgba(238,232,220,0.1)';
+    ctx.fillRect(x + 16, ry + 6, pw - 32, 1);
+    const cw = (pw - 40) / 3;
+    ctx.textAlign = 'left';
+    prizes.forEach(({ p, what, n }, i) => {
+      const px = x + 22 + i * cw;
+      ctx.font = `600 13px ${FU}`;
+      ctx.fillStyle = HUD.dim;
+      ctx.fillText(what, px, ry + 28);
+      ctx.font = `800 20px ${FD}`;
+      ctx.fillStyle = p.id === G.id ? '#ffd23f' : HUD.paint;
+      ctx.fillText(n, px, ry + 51);
+      const nx = px + ctx.measureText(n).width + 8;
+      ctx.font = `700 14px ${FU}`;
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.id === G.id ? 'You' : p.name, nx, ry + 50, px + cw - nx - 10);
+    });
+  }
   ctx.restore();
   ctx.globalAlpha = 1;
 }
