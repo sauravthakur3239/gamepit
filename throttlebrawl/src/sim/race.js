@@ -159,6 +159,12 @@ class Racer {
       bustCool: 0,
       scrapeCool: 0,
       koLockAt: 0,
+      safeT: 0, // traffic can't hit a human who has just got back on
+      tapT: 0, // an attack pressed a moment too early, tried again while this lasts
+      tapSide: 1,
+      tapKick: false,
+      tapCharge: 0,
+      net: null, // riders from the network: what is left of the last position correction
       rz: 0,
       rx: 0,
       ry: 0,
@@ -285,7 +291,8 @@ export class RaceSim {
       const ctl = ctls[h.id];
       if (!this.started && h.riding && ctl) {
         const thr = ctl.throttle || 0;
-        h.rev = clamp(h.rev + (thr > 0.05 ? thr * 1.45 : -0.9) * dt, 0, 1);
+        // with automatic throttle the engine is held short of the wheelspin zone
+        h.rev = clamp(h.rev + (thr > 0.05 ? thr * 1.45 : -0.9) * dt, 0, ctl.auto ? 0.55 : 1);
       }
       if (justStarted && h.riding) {
         if (h.rev >= 0.6 && h.rev <= 0.94) {
@@ -324,16 +331,20 @@ export class RaceSim {
             h.charge = 0;
             h.chargeSide = 0;
           }
+          if (h.tapT > 0) {
+            h.tapT -= dt;
+            if (this.startAttack(h, h.tapSide, h.tapKick, h.tapCharge)) h.tapT = 0;
+          }
           if (ctl.attackL) {
-            this.startAttack(h, -1, false, 0);
+            this.tryAttack(h, -1, false, 0);
             h.charge = 0;
             h.chargeSide = 0;
           } else if (ctl.attackR) {
-            this.startAttack(h, 1, false, 0);
+            this.tryAttack(h, 1, false, 0);
             h.charge = 0;
             h.chargeSide = 0;
           } else if (ctl.releaseL || ctl.releaseR) {
-            this.startAttack(h, ctl.releaseL ? -1 : 1, false, h.charge);
+            this.tryAttack(h, ctl.releaseL ? -1 : 1, false, h.charge);
             h.charge = 0;
             h.chargeSide = 0;
           } else if ((ctl.chargeL || ctl.chargeR) && !h.atk && h.cool <= 0 && !h.air && h.blockT <= 0 && this.started) {
@@ -344,7 +355,7 @@ export class RaceSim {
             h.charge = 0;
             h.chargeSide = 0;
           }
-          if (ctl.kick) this.startAttack(h, this.nearSide(h), true, 0);
+          if (ctl.kick) this.tryAttack(h, this.nearSide(h), true, 0);
           if (ctl.nitro && h.nitro > 0 && h.nitroT <= 0 && this.started) {
             h.nitro--;
             h.nitroT = NITRO_TIME;
@@ -367,9 +378,11 @@ export class RaceSim {
       if (r.hazardCool > 0) r.hazardCool -= dt;
       if (r.bustCool > 0) r.bustCool -= dt;
       if (r.scrapeCool > 0) r.scrapeCool -= dt;
+      if (r.safeT > 0) r.safeT -= dt;
       if (r.remote) {
         this.deadReckon(r, dt);
         if (r.atk) this.updateAttack(r, dt);
+        if (this.authority && r.riding && !r.weapon && !r.finished && this.pickups.length) this._checkPickup(r);
         continue;
       }
       if (r.isCop) this.copThink(r, dt);
@@ -389,7 +402,8 @@ export class RaceSim {
       }
       if (!r.finished && !r.isCop && r.riding && r.z >= this.track.length) {
         r.finished = true;
-        r.finishTime = this.time - (r.z - this.track.length) / Math.max(1, r.v);
+        // never more than this step: a rider who fell at the line and got back on beyond it is slow
+        r.finishTime = this.time - Math.min(dt, (r.z - this.track.length) / Math.max(1, r.v));
         this.emit('finish', { r });
       }
     }
@@ -432,11 +446,24 @@ export class RaceSim {
     r.weapon = null;
     const p = { id: this._nextPickupId++, z, x, y: this.track.heightAt(z), kind, rot: this.rnd() * 6.28, taken: false };
     this.pickups.push(p);
+    this.emit('drop', { r, p });
     return p;
   }
 
-  // remote riders keep moving between network updates
+  // Remote riders keep moving between network updates. When an update finds one somewhere else, r.net holds
+  // the difference and it is worked off over about a tenth of a second instead of in one jump.
+  correct(r, dt) {
+    const k = 1 - Math.exp(-10 * dt);
+    const n = r.net;
+    for (const key in n) {
+      const d = n[key] * k;
+      r[key] += d;
+      n[key] -= d;
+    }
+  }
+
   deadReckon(r, dt) {
+    if (r.net) this.correct(r, dt);
     if (r.riding) {
       r.z += r.v * dt;
       const c = this.track.curveAt(r.z);
@@ -472,6 +499,17 @@ export class RaceSim {
           else r.ry = ground + 0.25;
           r.rrot += r.rspin * dt;
         }
+      } else if (r.state === 'run') {
+        const dz = r.bz - r.rz,
+          dx = r.bx - r.rx;
+        const d = Math.hypot(dz, dx);
+        if (d > 0.9) {
+          const step = Math.min(d, RUN * (r.isHuman ? 1 : 0.85) * dt) / d;
+          r.rz += dz * step;
+          r.rx += dx * step;
+          r.runDir = Math.atan2(-dx, dz);
+        }
+        r.ry = this.track.heightAt(r.rz) + 0.85;
       }
     }
     if (r.nitroT > 0) r.nitroT -= dt;
@@ -779,11 +817,13 @@ export class RaceSim {
     r.wheelie = r.skid = r.draft = r.charge = r.chargeSide = r.blockT = r.launchT = r.spinT = r.shockT = 0;
     r.atk = null;
     r.nitroT = 0;
+    r.tapT = 0;
     r.air = false;
     if (kind === 'ko') r.injuries++;
     const bikeHit = kind === 'car' ? 14 + extra * 0.4 : kind === 'ko' ? 5 : 8 + v * 0.25;
-    r.dmg += bikeHit * (r.isHuman ? 1 : 0.6);
-    if (kind !== 'ko' && r.weapon && !r.isCop) this.dropWeapon(r, side || 1);
+    // AI riders fall off far more often than people do: at full damage half the field scrapped its bikes
+    r.dmg += bikeHit * (r.isHuman ? 1 : r.isCop ? 0.6 : 0.25);
+    if (kind !== 'ko' && r.weapon && !r.isCop && this.authority) this.dropWeapon(r, side || 1);
     this.emit('crash', { r, kind, speed: v });
     if (r.dmg >= r.armor) {
       r.wrecked = true;
@@ -800,10 +840,16 @@ export class RaceSim {
         }
       }
     }
-    if (kind !== 'ko' && r.lastHitBy && this.time - r.lastHitAt < 3.5 && !r.koBy) {
-      r.koBy = r.lastHitBy;
-      if (r.koBy.isHuman && !r.isCop) r.koBy.ko++;
-    }
+    if (kind !== 'ko') this.creditShove(r, side);
+  }
+
+  // falling off within a few seconds of being hit is a knockout for whoever did the hitting
+  creditShove(r, side = 0) {
+    if (!r.lastHitBy || this.time - r.lastHitAt >= 3.5 || r.koBy) return;
+    r.koBy = r.lastHitBy;
+    if (r.isCop) return;
+    if (r.koBy.isHuman) r.koBy.ko++;
+    if (this.authority) this.emit('ko', { r: r.koBy, o: r, steal: null, side });
   }
 
   wallAt(x) {
@@ -921,6 +967,7 @@ export class RaceSim {
         r.lean = 0;
         r.rrotY = 0;
         r.rrotZ = 0;
+        if (r.isHuman) r.safeT = 2;
         if (r.health <= 0) {
           const cap = Math.max(r.maxHealth * 0.4, r.maxHealth * (1 - r.injuries * 0.15));
           r.health = Math.round(cap);
@@ -1233,6 +1280,16 @@ export class RaceSim {
     return best ? (best.x > r.x ? 1 : -1) : 1;
   }
 
+  // a person's press: if the last swing is still finishing, this one follows it
+  tryAttack(r, side, kick, charge) {
+    r.tapT = 0;
+    if (this.startAttack(r, side, kick, charge) || !this.started) return;
+    r.tapT = 0.18;
+    r.tapSide = side;
+    r.tapKick = kick;
+    r.tapCharge = charge;
+  }
+
   startAttack(r, side, kick, charge = 0) {
     if (r.remote) r.blockT = 0;
     const coolLimit = r.remote ? 0.09 : 0;
@@ -1521,6 +1578,7 @@ export class RaceSim {
         if (airH >= carH) return false;
         if (r.riding) {
           if (Math.abs(r.x - c.x) > c.wid / 2 + 0.35) return false;
+          if (r.safeT > 0) return false;
           const rel = r.v - c.v;
           if (Math.abs(rel) > 9) {
             this.crash(r, 'car', Math.sign(r.x - c.x) || 1, Math.max(0, -c.v * 0.5));

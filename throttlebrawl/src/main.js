@@ -32,13 +32,16 @@ import {
   roomCode,
   cleanName,
 } from './sim/net.js';
-import { unlockAudio, updateAudio, sfx, silence, isMuted, setMuted, getVolume, setVolume } from './audio.js';
+import { unlockAudio, holdAudio, updateAudio, sfx, silence, isMuted, setMuted, getVolume, setVolume } from './audio.js';
+import { focusMain, moveFocus, pressFocused } from './menunav.js';
 import { clamp, damp, lerp, fmtMoney, fmtKm, fmtTime, ordinal } from './sim/util.js';
 
 const $ = (id) => document.getElementById(id);
 const DEV = new URLSearchParams(location.search).has('dev');
 const coarseQuery = matchMedia('(pointer: coarse)');
 let mobile = coarseQuery.matches;
+// a phone held upright gets the "turn your phone" overlay instead of the race
+const uprightQuery = matchMedia('(orientation: portrait) and (pointer: coarse)');
 const SAVE_KEY = 'throttlebrawl.save.v1';
 const SETTINGS_KEY = 'throttlebrawl.settings';
 const BIKE_KEY = 'throttlebrawl.onlineBike';
@@ -57,9 +60,16 @@ coarseQuery.addEventListener?.('change', (e) => {
 function readJson(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
+    return raw ? (JSON.parse(raw) ?? fallback) : fallback;
   } catch {
     return fallback;
+  }
+}
+function readStr(key) {
+  try {
+    return localStorage.getItem(key) || '';
+  } catch {
+    return '';
   }
 }
 function writeStr(key, val) {
@@ -83,20 +93,44 @@ resolveQuality();
 const mirrorOn = () => (settings.mirror === 'auto' ? !mobile && quality >= 1 : settings.mirror === '1');
 const FOG_FAR = [420, 560, 720];
 
-// ---------- host safe-area insets (arcade player iframe) ----------
+// ---------- the arcade's player around the game: screen insets, and its menu opening and closing ----------
+let held = false; // the arcade's menu is open over the game
+let menuPaused = false; // that menu paused the race, so closing it rides on
+let blurredAt = -1e9;
 addEventListener('message', (e) => {
   const d = e.data;
-  if (parent === window || e.source !== parent || d?.type !== 'arcade:safe-area') return;
-  for (const k of ['t', 'r', 'b', 'l']) {
-    document.documentElement.style.setProperty(`--host-sa-${k}`, Math.max(0, Math.min(120, +d[k] || 0)) + 'px');
+  if (parent === window || e.source !== parent) return;
+  if (d?.type === 'arcade:safe-area') {
+    for (const k of ['t', 'r', 'b', 'l']) {
+      document.documentElement.style.setProperty(`--host-sa-${k}`, Math.max(0, Math.min(120, +d[k] || 0)) + 'px');
+    }
+    needResize = true;
+  } else if (d?.type === 'arcade:menu') {
+    if (d.open) {
+      // clicking the arcade's button takes the focus away first, which already pauses the game
+      menuPaused = mode === 'race' || (mode === 'pause' && performance.now() - blurredAt < 700);
+      if (mode === 'race') openPause();
+      // an online race can't wait for anyone
+      if (!onl.racing) e.source.postMessage({ type: 'arcade:paused' }, e.origin);
+    } else if (menuPaused && mode === 'pause') resume();
+    held = !!d.open;
+    holdAudio(held);
+    last = performance.now();
   }
-  resize();
 });
 
 // ---------- renderer ----------
 const canvas = $('game');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: !mobile, powerPreference: 'high-performance' });
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: !mobile, powerPreference: 'high-performance' });
+} catch (e) {
+  document.body.innerHTML =
+    '<p class="nogl">This browser could not start 3D graphics. Try another browser, or turn on WebGL.</p>';
+  throw e;
+}
 renderer.setClearColor('#000');
+renderer.debug.checkShaderErrors = DEV; // checking makes the browser wait for every shader
 const scene = new THREE.Scene();
 let sceneEnvRT = null;
 const camera = new THREE.PerspectiveCamera(64, 16 / 9, 0.3, 1250);
@@ -171,21 +205,32 @@ function measureMirror() {
 }
 
 let orientTimer = null;
+let needResize = false; // done at the start of the next frame, so the picture never goes blank in between
+let stale = true; // the picture has to be drawn once more even though nothing moves
+let viewW = 1,
+  viewH = 1,
+  progW = 0;
 function resize() {
-  const { w, h } = viewportSize();
+  needResize = false;
+  stale = true;
+  ({ w: viewW, h: viewH } = viewportSize());
   renderer.setPixelRatio(pixelRatio());
-  renderer.setSize(w, h, false);
-  camera.aspect = w / h;
+  renderer.setSize(viewW, viewH, false);
+  camera.aspect = viewW / viewH;
   camera.updateProjectionMatrix();
   measureMirror();
+  progW = $('prog').clientWidth || progW;
 }
-addEventListener('resize', resize);
+const askResize = () => {
+  needResize = true;
+};
+addEventListener('resize', askResize);
 addEventListener('orientationchange', () => {
-  resize();
+  askResize();
   clearTimeout(orientTimer);
-  orientTimer = setTimeout(resize, 160);
+  orientTimer = setTimeout(askResize, 160);
 });
-window.visualViewport?.addEventListener('resize', resize);
+window.visualViewport?.addEventListener('resize', askResize);
 resize();
 
 const input = new Input($('touch'));
@@ -243,13 +288,21 @@ function newSave() {
 }
 function loadSave() {
   const s = readJson(SAVE_KEY, null);
-  if (!s || s.v !== 1 || typeof s.money !== 'number' || !Array.isArray(s.qualified)) return null;
-  s.level = clamp(s.level | 0 || 1, 1, LEVELS);
-  s.bike = clamp(s.bike | 0 || 0, 0, BIKES.length - 1);
-  if (!Array.isArray(s.best)) s.best = TRACKS.map(() => 0);
-  if (!s.grudges || typeof s.grudges !== 'object') s.grudges = {};
-  if (!s.stats || typeof s.stats !== 'object') s.stats = { races: 0, wins: 0, kos: 0, busts: 0, earned: 0 };
-  return s;
+  if (!s || s.v !== 1 || !Number.isFinite(s.money) || !Array.isArray(s.qualified)) return null;
+  // whatever is missing or damaged falls back to a fresh career's value
+  const num = (v, or = 0) => (Number.isFinite(v) ? v : or);
+  const fresh = newSave();
+  return {
+    ...s,
+    money: Math.round(s.money),
+    level: clamp(s.level | 0 || 1, 1, LEVELS),
+    bike: clamp(s.bike | 0, 0, BIKES.length - 1),
+    qualified: TRACKS.map((_, i) => !!s.qualified[i]),
+    best: TRACKS.map((_, i) => num(s.best?.[i])),
+    grudges: Object.fromEntries(Object.entries(s.grudges || {}).filter(([, v]) => Number.isFinite(v))),
+    champion: !!s.champion,
+    stats: Object.fromEntries(Object.keys(fresh.stats).map((k) => [k, num(s.stats?.[k])])),
+  };
 }
 let save = loadSave();
 const persist = () => save && writeStr(SAVE_KEY, JSON.stringify(save));
@@ -260,7 +313,8 @@ let track = null,
   view = null,
   race = null,
   demo = true,
-  trackIdx = 0;
+  trackIdx = 0, // the road that is built now (the title's demo race changes it)
+  pickIdx = 0; // the road picked on the race card
 let mode = 'title';
 let activeScreen = 'title';
 const onl = {
@@ -275,6 +329,9 @@ const onl = {
   roomAt: 0,
   watchT: 0,
   doneT: 0,
+  sid: Math.random().toString(36).slice(2), // so the room knows who came back
+  tries: 0, // rejoin attempts since the last time the room answered
+  lost: false,
 };
 let overState = null;
 let countdown = 0;
@@ -301,6 +358,7 @@ const cam = {
 
 function setMode(m) {
   mode = m;
+  stale = true;
   document.body.classList.toggle('racing', m === 'race' || m === 'pause');
 }
 
@@ -330,7 +388,7 @@ export function setupRace(ti, level, roster, opts) {
   const layout = new Layout(track);
   world = new World(scene, track, layout, quality);
   race = new RaceSim(track, layout, roster, opts);
-  view = new RaceView(scene, race);
+  view = new RaceView(scene, race, FOG_FAR[quality]);
   overState = null;
   countdown = 0;
   lastCount = 4;
@@ -381,7 +439,8 @@ export function setupRace(ti, level, roster, opts) {
   cam.demoT = 0;
   cam.demoCut = -1;
   buildProgressDots();
-  if (DEV) window.TB = Object.assign(window.TB || {}, { race, track, world, save, scene, camera, renderer, input });
+  if (DEV)
+    window.TB = Object.assign(window.TB || {}, { race, track, world, save, scene, camera, renderer, input, onl });
 }
 
 // ---------- screens ----------
@@ -400,9 +459,40 @@ const SCREENS = [
   'room',
 ];
 let backTo = 'title';
+let shownAt = 0;
 function show(id) {
+  if (id !== activeScreen) shownAt = performance.now();
   activeScreen = id;
   for (const s of SCREENS) $(s).classList.toggle('hidden', s !== id);
+  if (id) {
+    $(id).scrollTop = 0;
+    // once the caller has filled the screen in
+    queueMicrotask(() => activeScreen === id && focusMain($(id)));
+  } else document.activeElement?.blur();
+}
+// Ask once more on the button itself (a browser's own dialog doesn't open inside the arcade).
+function askTwice(btn, question, fn) {
+  let timer = 0,
+    was = '';
+  const reset = () => {
+    clearTimeout(timer);
+    timer = 0;
+    btn.textContent = was;
+    btn.classList.remove('sure');
+  };
+  btn.onclick = () => {
+    click();
+    if (timer) {
+      reset();
+      return fn();
+    }
+    const q = question();
+    if (!q) return fn();
+    was = btn.textContent;
+    btn.textContent = q;
+    btn.classList.add('sure');
+    timer = setTimeout(reset, 3500);
+  };
 }
 function cancelFade() {
   fadeGen++;
@@ -420,7 +510,12 @@ function fadeTo(fn) {
     fadeTimer = null;
     if (gen !== fadeGen) return;
     fn();
-    requestAnimationFrame(() => $('fade').classList.remove('on'));
+    // the first picture of a new road takes a while (shaders, textures): draw it before the black lifts
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (gen === fadeGen) $('fade').classList.remove('on');
+      }),
+    );
   }, 240);
 }
 const click = () => {
@@ -513,7 +608,7 @@ function openHub() {
 
 function openPre(i) {
   setMode('pre');
-  trackIdx = i;
+  pickIdx = i;
   const def = TRACKS[i];
   const info = LEVEL_INFO[save.level - 1];
   const len = Math.round((def.baseLen + (save.level - 1) * 1400) / 100) * 100;
@@ -532,6 +627,8 @@ function openPre(i) {
     ['Traffic', traffic],
     ['Best', best],
     ['Your bike', BIKES[save.bike].name],
+    ['Fine if busted', fmtMoney(fineFor(save.level))],
+    ['Repairs if wrecked', fmtMoney(repairFor(BIKES[save.bike], save.level))],
   ]
     .map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`)
     .join('');
@@ -689,6 +786,9 @@ function openShop(focusIdx = save.bike, bark = '') {
       click();
       setShopFocus(i);
     };
+    el.tabIndex = 0;
+    el.setAttribute('role', 'button');
+    el.onfocus = () => el.classList.contains('sel') || setShopFocus(i);
     const btn = document.createElement('button');
     btn.className = 'btn' + (own ? '' : ' primary');
     if (own) {
@@ -711,6 +811,8 @@ function openShop(focusIdx = save.bike, bark = '') {
     list.appendChild(el);
   });
   setShopFocus(focusIdx, bark);
+  // start on a bike, not on a Buy button: one press too many must not buy another one
+  queueMicrotask(() => list.children[focusIdx]?.focus({ preventScroll: true }));
 }
 
 function openRivals() {
@@ -742,7 +844,7 @@ function openRivals() {
 // ---------- racing ----------
 function startRace() {
   fadeTo(() => {
-    buildRace(trackIdx, save.level, false);
+    buildRace(pickIdx, save.level, false);
     enterRaceUI();
     countdown = 3.6;
   });
@@ -765,6 +867,7 @@ function enterRaceUI() {
   $('feed').innerHTML = '';
   $('big').className = '';
   $('callout').className = '';
+  calloutT = 0;
   $('tip').classList.remove('show');
   $('runBox').classList.add('hidden');
   $('turnWarn').classList.add('hidden');
@@ -781,6 +884,7 @@ function enterRaceUI() {
   $('nitroBox').classList.toggle('hidden', !hasNitro);
 
   measureMirror();
+  progW = $('prog').clientWidth || progW;
   lastCount = 4;
   bigTimer = 0;
   hitFlash = 0;
@@ -833,7 +937,9 @@ function bigText(html, bad = false, hold = 1.2) {
   el.className = 'show' + (bad ? ' bad' : '');
   bigTimer = hold;
 }
+let calloutT = 0;
 function callout(text) {
+  calloutT = 1.1;
   const el = $('callout');
   el.textContent = text;
   el.className = '';
@@ -965,10 +1071,12 @@ function handleEvents(list) {
         if (e.r === p) {
           if (e.quality === 'perfect') {
             sfx('holeshot');
-            callout('HOLESHOT!');
+            bigText('GO!<small>Perfect start!</small>');
+          } else if (e.quality === 'good') {
+            bigText('GO!<small>Good start</small>');
           } else {
             sfx('scrape', 0.7);
-            callout('WHEELSPIN!');
+            bigText('GO!<small>Wheelspin!</small>');
           }
         }
         break;
@@ -1129,7 +1237,16 @@ function setWidth(id, f) {
 }
 
 let dots = [];
+const qmark = $('prog').querySelector('.qmark');
+// place something along the progress bar (f: 0 to 1) without making the browser lay the page out again
+function moveTo(el, f) {
+  const x = Math.round(clamp(f, 0, 1) * progW * 4) / 4;
+  if (el.atX === x) return;
+  el.atX = x;
+  el.style.transform = `translateX(${x}px)`;
+}
 function buildProgressDots() {
+  qmark.atX = null;
   const box = $('progDots');
   box.innerHTML = '';
   dots = race.racers.map((r) => {
@@ -1415,19 +1532,23 @@ function updateHUD(dt) {
   race.racers.forEach((r, i) => {
     const d = dots[i];
     const hide = r.out || (r.isCop && r.cop.mode === 'wait');
-    d.style.display = hide ? 'none' : '';
-    if (!hide) d.style.left = clamp(r.progress / L, 0, 1) * 100 + '%';
+    if (d.hid !== hide) {
+      d.hid = hide;
+      d.style.display = hide ? 'none' : '';
+    }
+    if (!hide) moveTo(d, r.progress / L);
     if (!r.isCop) {
       if (r.place === 1) firstProg = r.progress;
       else if (r.place === 2) secondProg = r.progress;
       else if (r.place === 3) thirdProg = r.progress;
     }
   });
-  const qmark = $('prog').querySelector('.qmark');
-  if (qmark) {
-    qmark.style.opacity = thirdProg > 0 ? '0.9' : '0';
-    qmark.style.left = clamp(thirdProg / L, 0, 1) * 100 + '%';
+  const third = thirdProg > 0;
+  if (hudCache.third !== third) {
+    hudCache.third = third;
+    qmark.style.opacity = third ? '0.9' : '0';
   }
+  moveTo(qmark, thirdProg / L);
   let gap = '';
   if (p.place === 1 && secondProg > 0) gap = `Lead +${Math.max(0, Math.round(p.progress - secondProg))}m`;
   else if (p.place <= QUALIFY && firstProg > 0) gap = `1st -${Math.max(0, Math.round(firstProg - p.progress))}m`;
@@ -1447,6 +1568,10 @@ function decayOverlays(dt) {
   $('hitFlash').style.opacity = hitFlash;
   $('hitEdgeL').style.opacity = hitEdgeL;
   $('hitEdgeR').style.opacity = hitEdgeR;
+  if (calloutT > 0) {
+    calloutT -= dt;
+    if (calloutT <= 0) $('callout').className = '';
+  }
   if (bigTimer > 0) {
     bigTimer -= dt;
     if (bigTimer <= 0 && countdown <= 0) $('big').className = '';
@@ -1460,6 +1585,7 @@ function finishRace() {
   const lvl = save.level;
   const info = LEVEL_INFO[lvl - 1];
   const def = TRACKS[trackIdx];
+  if (o.result !== 'finish') p.out = true; // no estimated time for someone who did not get there
   const rows = race.standings().map((r) => ({ ...r, isPlayer: r.id === 'me' }));
   const money = [];
   const flavors = [];
@@ -1788,10 +1914,11 @@ function autopilot() {
 
 // ---------- main loop (zero per-frame scratch allocations) ----------
 let last = performance.now();
-const perf = { t: 0, n: 0, fast: 0, slow: 0, warm: 0 };
+const perf = { t: 0, n: 0, fast: 0, slow: 0, warm: 0, tried: 0, useless: 0, stop: false, climbed: false, max: 1 };
 const _ctl = {
   steer: 0,
   throttle: 0,
+  auto: false,
   brake: 0,
   attackL: false,
   attackR: false,
@@ -1807,6 +1934,7 @@ const _ctl = {
 const _quiet = {
   steer: 0,
   throttle: 0,
+  auto: false,
   brake: 0,
   attackL: false,
   attackR: false,
@@ -1843,16 +1971,56 @@ function handleMenuEsc() {
     leaveOnline();
     return true;
   }
+  if (activeScreen === 'results') $('resOk').click();
+  else if (activeScreen === 'gameover') $('goTitleBtn').click();
   return false;
 }
 
+// keys and controller buttons while a menu is open
+function menuActions() {
+  if (!activeScreen || fadeTimer !== null) return;
+  const screen = $(activeScreen);
+  if (input.usingPad) document.body.classList.remove('mouse');
+  for (const dir of ['up', 'down', 'left', 'right']) if (input.take(dir)) moveFocus(screen, dir);
+  if (input.take('esc') || (mode === 'pause' && input.take('pause'))) handleMenuEsc();
+  else if (input.take('confirm')) pressFocused(screen);
+}
+
+// waiting times on the room and results screens
+function onlineTexts() {
+  const w = roomWaitText();
+  if (mode === 'results') {
+    if ($('resNext') && $('resNext').textContent !== w) $('resNext').textContent = w;
+    return;
+  }
+  if ($('roomWait').textContent !== w) $('roomWait').textContent = w;
+  const ping = onl.net.bestRtt < Infinity ? `${Math.round(onl.net.rtt)} ms` : '';
+  if ($('roomPing').textContent !== ping) $('roomPing').textContent = ping;
+}
+
+// the race behind the menus moves on to another road
+let demoTimer = null;
+function nextDemo() {
+  if (demoTimer !== null) return;
+  const was = race;
+  canvas.classList.add('swap');
+  demoTimer = setTimeout(() => {
+    demoTimer = null;
+    if (race === was) buildRace(Math.floor(Math.random() * TRACKS.length), 1 + Math.floor(Math.random() * 2), true);
+    requestAnimationFrame(() => requestAnimationFrame(() => canvas.classList.remove('swap')));
+  }, 420);
+}
+
+const RESTING = new Set(['pause', 'results', 'gameover']);
+
 function frame(now) {
   requestAnimationFrame(frame);
-  const raw = (now - last) / 1000;
+  const raw = Math.max(0, now - last) / 1000;
   last = now;
-  const dt = Math.min(0.05, raw) * (DEV ? window.TB?.timeScale || 1 : 1);
+  let dt = Math.min(0.05, raw) * (DEV ? window.TB?.timeScale || 1 : 1);
+  if (needResize) resize();
+  input.enabled = mode === 'race' && !held;
   input.update(dt);
-  if (!race) return;
   if (DEV && window.TB.auto && mode === 'race' && race.local) autopilot();
 
   if (rubCooldown > 0) rubCooldown -= dt;
@@ -1870,20 +2038,18 @@ function frame(now) {
       $('mirror').classList.toggle('off', !mirrorOn());
       measureMirror();
     }
-  } else if (input.take('esc') || (mode === 'pause' && input.take('pause'))) {
-    handleMenuEsc();
-  } else if (input.take('confirm') && document.activeElement?.tagName !== 'BUTTON') {
-    if (activeScreen === 'pre') $('raceBtn').click();
-    else if (activeScreen === 'results') $('resOk').click();
-    else if (activeScreen === 'gameover') $('goBtn').click();
-  }
+  } else if (!held) menuActions();
 
-  // Stop simulation during Career Results and Game Over
-  const running = mode !== 'gameover' && mode !== 'results' && (mode !== 'pause' || onl.racing);
+  if (onl.active && (mode === 'room' || mode === 'results')) onlineTexts();
+
+  // Only an online race goes on behind the pause menu, the arcade's menu or the "turn your phone" overlay
+  const running = onl.racing || !(held || RESTING.has(mode) || (mode === 'race' && uprightQuery.matches));
+  let stepped = false;
   if (running) {
     if (cam.hitStop > 0 && !onl.racing) {
       cam.hitStop = Math.max(0, cam.hitStop - dt);
     } else {
+      stepped = true;
       const act = mode === 'race';
       const p = race.local;
       const hasCharge = p && 'charge' in p;
@@ -1892,6 +2058,7 @@ function frame(now) {
 
       _ctl.steer = act ? input.steer : 0;
       _ctl.throttle = act ? input.throttle : 0;
+      _ctl.auto = input.auto;
       _ctl.brake = act ? input.brake : 0;
       _ctl.attackL = act && (input.take('attackL') || (!hasCharge && relL));
       _ctl.attackR = act && (input.take('attackR') || (!hasCharge && relR));
@@ -1906,6 +2073,7 @@ function frame(now) {
 
       _quiet.steer = _ctl.steer;
       _quiet.throttle = _ctl.throttle;
+      _quiet.auto = _ctl.auto;
       _quiet.brake = _ctl.brake;
       _quiet.chargeL = _ctl.chargeL;
       _quiet.chargeR = _ctl.chargeR;
@@ -1935,23 +2103,17 @@ function frame(now) {
         updateTips(dt);
       }
       if (!onl.racing && !demo) checkOver(dt);
-      if (demo && race.time > 150) {
-        buildRace(Math.floor(Math.random() * TRACKS.length), 1 + Math.floor(Math.random() * 2), true);
-      }
+      if (demo && race.time > 150) nextDemo();
     }
   }
-  input.clear();
+  // a press during the short freeze of a hard hit counts when time moves again
+  if (stepped || !running) input.clear();
 
-  if (mode === 'room') {
-    const w = roomWaitText();
-    if ($('roomWait').textContent !== w) $('roomWait').textContent = w;
-    if (onl.net.bestRtt < Infinity) {
-      const pingTxt = `${Math.round(onl.net.rtt)} ms`;
-      if ($('roomPing').textContent !== pingTxt) $('roomPing').textContent = pingTxt;
-    } else if ($('roomPing').textContent !== '') {
-      $('roomPing').textContent = '';
-    }
+  if (!running) {
+    if (!stale) return;
+    dt = 0;
   }
+  stale = false;
 
   updateCamera(dt);
   view.sync(race.camTarget.riding ? race.camTarget.z : race.camTarget.rz, dt);
@@ -1961,7 +2123,7 @@ function frame(now) {
 
   // Audio strictly gated to active race
   const p = race.local;
-  if (p && mode === 'race' && !$('hud').classList.contains('spectating')) {
+  if (p && running && mode === 'race' && !$('hud').classList.contains('spectating')) {
     const g = gearOf(p);
     let packD = Infinity,
       packV = 0,
@@ -2019,7 +2181,6 @@ function frame(now) {
   }
 
   // Render Shop 3D preview or Rearview Mirror onto offscreen canvas copy before main scene pass
-  const { w: viewW, h: viewH } = viewportSize();
   const pr = renderer.getPixelRatio();
   if (mode === 'shop' && shopCtx && shopCanvas) {
     shopAngle += dt * 0.7;
@@ -2087,7 +2248,14 @@ function frame(now) {
   renderer.setViewport(0, 0, viewW, viewH);
   renderer.render(scene, camera);
 
-  adaptQuality(raw);
+  if (running) adaptQuality(raw);
+}
+
+// how the race went for the player, once nothing can change that any more
+function outcome() {
+  const p = race?.local;
+  if (!p) return null;
+  return p.finished ? 'finish' : p.state === 'busted' ? 'busted' : p.wrecked ? 'wrecked' : null;
 }
 
 function checkOver(dt) {
@@ -2115,25 +2283,34 @@ function adaptQuality(raw) {
   if (perf.t < 2) return;
   const avg = perf.t / perf.n;
   perf.t = perf.n = 0;
+  if (perf.stop) return;
   const minScale = Math.min(window.devicePixelRatio || 1, 1.25) / basePixelRatio();
-  if (avg > 0.028) {
-    perf.slow++;
+  if (avg > 0.021) {
     perf.fast = 0;
-    if (perf.slow >= 2 && dprScale > minScale) {
-      dprScale = Math.max(minScale, dprScale * 0.85);
-      perf.slow = 0;
-      resize();
-    }
-  } else if (avg < 0.015 && dprScale < 1) {
-    perf.fast++;
+    if (++perf.slow < 2 || dprScale <= minScale) return;
     perf.slow = 0;
-    if (perf.fast >= 3) {
-      dprScale = Math.min(1, dprScale * 1.1);
-      perf.fast = 0;
-      resize();
+    // Fewer pixels twice over and no faster: something else sets the pace (a phone saving power runs
+    // everything at 30 frames a second), so a blurry picture would buy nothing.
+    perf.useless = perf.tried && avg > perf.tried * 0.93 ? perf.useless + 1 : 0;
+    if (perf.useless >= 2) {
+      perf.stop = true;
+      dprScale = 1;
+    } else if (perf.climbed) {
+      perf.max = dprScale = dprScale / 1.1; // the last step up was one too many: stay below it
+    } else {
+      perf.tried = avg;
+      dprScale = Math.max(minScale, dprScale * 0.85);
     }
+    perf.climbed = false;
+    needResize = true;
   } else {
     perf.slow = 0;
+    if (avg < 0.0175 && dprScale < perf.max && ++perf.fast >= 4) {
+      dprScale = Math.min(perf.max, dprScale * 1.1);
+      perf.climbed = true;
+      perf.tried = perf.useless = perf.fast = 0;
+      needResize = true;
+    }
   }
 }
 
@@ -2179,20 +2356,18 @@ function openOnline(msg = '') {
   $('hud').classList.add('hidden');
   $('touch').classList.add('hidden');
   show('online');
-  try {
-    $('onName').value = localStorage.getItem(NAME_KEY) || '';
-    const savedBike = Number(localStorage.getItem(BIKE_KEY) || '0');
-    const sel = $('onBike');
-    if (!sel.options.length) {
-      BIKES.forEach((b, i) => sel.add(new Option(`${b.name} · ${Math.round(b.top * 3.6)} km/h`, i)));
-    }
-    sel.value = String(clamp(Number.isFinite(savedBike) ? savedBike : 0, 0, BIKES.length - 1));
-  } catch {
-    /* ignore */
+  $('onName').value = readStr(NAME_KEY);
+  const sel = $('onBike');
+  if (!sel.options.length) {
+    BIKES.forEach((b, i) => sel.add(new Option(`${b.name} · ${Math.round(b.top * 3.6)} km/h`, i)));
   }
+  sel.value = String(clamp(readStr(BIKE_KEY) | 0, 0, BIKES.length - 1));
   $('onMsg').textContent = msg;
+  // someone who followed a friend's invite link came for that room
   const code = roomCode(new URLSearchParams(location.search).get('room'));
   if (code) $('onCode').value = code;
+  $('onJoin').classList.toggle('primary', !!code);
+  $('onQuick').classList.toggle('primary', !code);
   loadPublicRooms();
 }
 
@@ -2201,7 +2376,7 @@ function hello() {
   const bikeIdx = clamp(Number($('onBike').value) || 0, 0, BIKES.length - 1);
   writeStr(NAME_KEY, name);
   writeStr(BIKE_KEY, String(bikeIdx));
-  return { name, bike: bikeIdx };
+  return { name, bike: bikeIdx, sid: onl.sid };
 }
 
 function joinRoom(code, pub) {
@@ -2209,6 +2384,8 @@ function joinRoom(code, pub) {
   quickGen++;
   onl.active = true;
   onl.room = null;
+  onl.tries = 0;
+  onl.lost = false;
   const h = hello();
   onl.net.connect(code, pub, h);
   setMode('room');
@@ -2254,13 +2431,40 @@ function leaveOnline(msg = '') {
 
 function onNetClose(reason) {
   if (!onl.active) return;
-  leaveOnline(reason === 'timeout' ? 'Timed out connecting to the room.' : 'Lost the connection to the room.');
+  if (!onl.room || onl.tries >= 4)
+    return leaveOnline(reason === 'timeout' ? 'Timed out connecting to the room.' : 'Lost the connection to the room.');
+  onl.lost = true;
+  if (!document.hidden) rejoin();
+}
+// A phone that was locked or a short drop in the network: go back into the same room.
+function rejoin() {
+  if (!onl.lost || !onl.active) return;
+  onl.lost = false;
+  const wait = onl.tries++ * 1200;
+  if (onl.racing || mode !== 'room') {
+    onl.racing = false;
+    silence(true);
+    cancelFade();
+    fadeTo(() => {
+      if (!onl.active || onl.racing) return;
+      buildRace(trackIdx, 1, true);
+      $('hud').classList.add('hidden');
+      $('touch').classList.add('hidden');
+      setMode('room');
+      show('room');
+      renderRoom();
+    });
+  }
+  setTimeout(() => {
+    if (onl.active && !onl.net.ws) onl.net.connect(onl.room.code, onl.room.pub, hello());
+  }, wait);
 }
 
 function onNet(m) {
   switch (m.t) {
     case 'room':
       onl.room = m;
+      onl.tries = 0;
       onl.me = m.you;
       onl.roomAt = performance.now();
       if (mode === 'room') renderRoom();
@@ -2278,7 +2482,11 @@ function onNet(m) {
       if (onl.racing) showOnlineResults(m);
       break;
     case 'afk':
-      leaveOnline('You sat out a whole race, so you were taken out of the room.');
+      leaveOnline(
+        m.idle
+          ? 'Nothing happened in the room for a while, so it was closed.'
+          : 'You sat out a whole race, so you were taken out of the room.',
+      );
       break;
     case 'full':
       onl.active = false;
@@ -2322,12 +2530,14 @@ function renderRoom() {
 function roomWaitText() {
   const m = onl.room;
   if (!m) return '';
+  if (!onl.net.open) return 'Connection lost. Getting you back in…';
   if (m.phase === 'race') return 'A race is on. You can watch it and join the next one.';
-  if (m.phase === 'results') return 'Results are in. The next race starts soon.';
   if (m.startIn) {
     const left = Math.max(0, Math.ceil((m.startIn - (performance.now() - onl.roomAt)) / 1000));
-    return left > 0 ? `Race starts in ${left} s` : 'Starting…';
+    return left > 0 ? `Next race in ${left} s` : 'Starting…';
   }
+  if (m.phase === 'results')
+    return m.host === onl.me ? 'You can start the next race from the room.' : 'The host starts the next race.';
   return m.host === onl.me ? 'Start when everyone is in.' : 'Waiting for the host to start.';
 }
 const escapeHtml = (t) =>
@@ -2356,8 +2566,11 @@ function startOnlineRace(m) {
 
 function onlineStep(dt) {
   const now = onl.net.serverNow();
+  // The race clock follows the server's, but evenly: traffic is placed by it, so a jump would show.
+  const real = Math.max(0, (now - onl.startAt) / 1000);
+  const next = race.time + dt;
+  race.time = !race.started || Math.abs(real - next) > 0.5 ? real : next + (real - next) * Math.min(1, dt * 2);
   race.started = now >= onl.startAt;
-  race.time = Math.max(0, (now - onl.startAt) / 1000);
   race.countdown = race.started ? 0 : Math.max(0, (onl.startAt - now) / 1000);
   if (now < onl.startAt + 1000) showCount((onl.startAt - now) / 1000);
   if (onl.snap) {
@@ -2406,21 +2619,41 @@ function applySnap(m, now) {
     if (r === race.local) {
       if (r.riding) r.health = row[2];
       r.weapon = WEAPON_LIST[row[3]] || null;
+      // the server has scrapped this bike
+      if (row[9] && !r.done && !r.wrecked) {
+        r.dmg = Math.max(r.dmg, r.armor);
+        r.wrecked = true;
+        if (r.riding) race.crash(r, 'ko');
+      }
       continue;
     }
-    const wasRiding = r.riding,
-      oz = r.z,
-      ox = r.x;
+    // where the rider and the bike are drawn now; the way to the new place is ridden, not jumped
+    const on = r.riding;
+    const from = on ? [r.z, r.x, r.z, r.x, r.lean] : [r.rz, r.rx, r.bz, r.bx, 0];
     unpackMotion(r, row[1]);
     unpackServerOwned(r, row);
     if (r.riding) {
       r.z += r.v * age;
       r.x += r.vx * age;
-      if (wasRiding && Math.abs(r.z - oz) < 10) {
-        r.z = oz + (r.z - oz) * 0.35;
-        r.x = ox + (r.x - ox) * 0.35;
-      }
     }
+    const off = {};
+    const ease = (key, was, max) => {
+      const d = r[key] - was;
+      if (Math.abs(d) > max) return;
+      off[key] = d;
+      r[key] = was;
+    };
+    if (r.riding) {
+      ease('z', from[2], 14);
+      ease('x', from[3], 5);
+      ease('lean', from[4], 2);
+    } else {
+      ease('rz', from[0], 14);
+      ease('rx', from[1], 5);
+      ease('bz', from[2], 14);
+      ease('bx', from[3], 5);
+    }
+    r.net = off;
   }
 }
 
@@ -2464,10 +2697,23 @@ function applyNetEvents(list) {
         break;
       case 'pickup':
         if (r && e.w) r.weapon = e.w;
+        for (const k of race.pickups) if (k.id === e.i) k.taken = true;
         if (r) out.push({ type: 'pickup', r, weapon: e.w });
         break;
+      case 'drop':
+        if (r) r.weapon = null;
+        race.pickups.push({
+          id: e.i,
+          z: e.z,
+          x: e.x,
+          y: track.heightAt(e.z),
+          kind: e.w,
+          rot: Math.random() * 6.28,
+          taken: false,
+        });
+        break;
       case 'copKo':
-        if (r && o) out.push({ type: 'copKo', r, o, bounty: e.bounty });
+        if (r && o) out.push({ type: 'copKo', r, o, bounty: e.b });
         break;
       case 'clash':
         if (r === p && p.riding) {
@@ -2563,7 +2809,7 @@ function showOnlineResults(m) {
           `<div class="ln"><span>${escapeHtml(h.name)}</span><span>${h.ko} KO${h.steals ? ` · ${h.steals} STL` : ''}</span></div>`,
       )
       .join('') +
-    '<div class="note">The next race starts from the room.</div>';
+    '<div class="note" id="resNext"></div>';
   $('resFlavor').innerHTML = '';
   $('resOk').textContent = 'Back to the room';
 }
@@ -2571,10 +2817,12 @@ function showOnlineResults(m) {
 // ---------- pause ----------
 function openPause() {
   if (mode !== 'race') return;
+  // finished, busted or wrecked: there is nothing left to pause, so go on to the results
+  if (!onl.racing && overState) return finishRace();
   setMode('pause');
   input.resetAll();
   show('pause');
-  $('restartBtn').classList.toggle('hidden', onl.racing);
+  $('restartBtn').classList.toggle('hidden', onl.racing || !!outcome());
   $('quitBtn').textContent = onl.active ? 'Leave online race' : 'Quit race';
   $('pauseTitle').textContent = onl.racing ? 'Menu (race still on!)' : 'Paused';
   silence(true);
@@ -2583,6 +2831,7 @@ function openPause() {
 function resume() {
   setMode('race');
   show(null);
+  input.resetAll();
   input.autoGas = mobile && settings.gas === '1';
   $('touch').classList.toggle('autogas', settings.gas === '1');
   last = performance.now();
@@ -2592,22 +2841,42 @@ document.addEventListener('visibilitychange', () => {
     input.resetAll();
     if (mode === 'race') openPause();
     silence(true);
+    holdAudio(true);
+  } else {
+    stale = true;
+    if (!held) holdAudio(false);
+    rejoin();
   }
 });
 addEventListener('blur', () => {
   input.resetAll();
-  if (mode === 'race' && !onl.racing) openPause();
+  if (mode !== 'race' || onl.racing) return;
+  blurredAt = performance.now();
+  openPause();
 });
+addEventListener('gamepaddisconnected', () => {
+  if (input.usingPad && !onl.racing) openPause();
+});
+// turning the phone upright covers the race, so stop it (before the start the countdown just waits)
+uprightQuery.addEventListener?.('change', () => {
+  stale = true;
+  if (uprightQuery.matches && !onl.racing && race?.started) openPause();
+});
+// the focus outline is only for people who move through menus with keys or a controller
+addEventListener('pointerdown', () => document.body.classList.add('mouse'), true);
+addEventListener('keydown', () => document.body.classList.remove('mouse'), true);
 
 // ---------- buttons ----------
 function wire() {
-  $('newBtn').onclick = () => {
-    click();
-    if (save && !confirm('Start a new career? Your current one will be lost.')) return;
-    save = newSave();
-    persist();
-    openHub();
-  };
+  askTwice(
+    $('newBtn'),
+    () => save && 'Erase this career? Press again',
+    () => {
+      save = newSave();
+      persist();
+      openHub();
+    },
+  );
   $('continueBtn').onclick = () => {
     click();
     openHub();
@@ -2642,7 +2911,9 @@ function wire() {
     settings.quality = e.target.value;
     saveSettings();
     dprScale = 1;
-    perf.t = perf.n = perf.fast = perf.slow = perf.warm = 0;
+    perf.t = perf.n = perf.fast = perf.slow = perf.warm = perf.tried = perf.useless = 0;
+    perf.stop = perf.climbed = false;
+    perf.max = 1;
     resolveQuality();
     $('mirror').classList.toggle('off', !mirrorOn());
     resize();
@@ -2681,6 +2952,11 @@ function wire() {
   $('pauseBtn').onclick = () => openPause();
   $('lookBtn').addEventListener('pointerdown', (e) => {
     input.touch.lookBack = true;
+    try {
+      $('lookBtn').setPointerCapture(e.pointerId); // sliding off the button still ends the look back
+    } catch {
+      /* ignore */
+    }
     e.preventDefault();
   });
   const lookUp = () => {
@@ -2693,14 +2969,17 @@ function wire() {
     click();
     startRace();
   };
-  $('quitBtn').onclick = () => {
+  $('quitBtn').onclick = $('rotateQuit').onclick = () => {
     click();
     if (onl.active) return leaveOnline();
-    overState = { result: 'quit', t: 0, delay: 0 };
+    // a scrapped bike still has to be paid for
+    overState = { result: outcome() || 'quit', t: 0, delay: 0 };
     silence(true);
     finishRace();
   };
   $('resOk').onclick = () => {
+    // a fight button still being hammered as the results come up must not skip them
+    if (performance.now() - shownAt < 500) return;
     click();
     silence(true);
     if (onl.active) {
@@ -2741,6 +3020,7 @@ function wire() {
   $('roomBike').onchange = (e) => {
     const bike = clamp(Number(e.target.value) || 0, 0, BIKES.length - 1);
     writeStr(BIKE_KEY, String(bike));
+    $('onBike').value = String(bike);
     onl.net.send({ t: 'bike', bike });
   };
   const sendCfg = () =>
@@ -2782,9 +3062,11 @@ function wire() {
       openTitle();
     });
   };
-  addEventListener('pointerdown', () => unlockAudio(), { once: true });
-  addEventListener('keydown', () => unlockAudio(), { once: true });
+  // not only the first time: phones stop the sound after a call or another app, and only a touch brings it back
+  for (const type of ['pointerup', 'keydown'])
+    addEventListener(type, () => (mode === 'race' || !audioReady) && ((audioReady = true), unlockAudio()));
 }
+let audioReady = false;
 
 wire();
 buildRace(Math.floor(Math.random() * TRACKS.length), 1, true);

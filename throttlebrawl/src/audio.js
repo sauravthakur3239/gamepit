@@ -8,6 +8,7 @@ let noiseBuf = null;
 let eng = null;
 let suspendTimer = null;
 let idleSuspend = false;
+let held = false; // everything off: the tab is hidden, or the arcade's menu is open
 let activeVoices = 0;
 
 const MAX_VOICES = 24;
@@ -51,12 +52,20 @@ function cancelSuspend() {
 
 function ensureRunning() {
   cancelSuspend();
-  if (ctx && ctx.state === 'suspended' && !muted) {
+  // not just 'suspended': iPhones report 'interrupted' after a call or a switch to another app
+  if (ctx && ctx.state !== 'running' && !muted && !held) {
     ctx.resume().catch(() => {});
   }
 }
 
+export function holdAudio(on) {
+  held = on;
+  if (on) ctx?.suspend().catch(() => {});
+  else if (!idleSuspend) ensureRunning();
+}
+
 export function unlockAudio() {
+  if (held) return;
   cancelSuspend();
   idleSuspend = false;
   if (!ctx) {
@@ -79,7 +88,7 @@ export function unlockAudio() {
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     build();
   }
-  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  if (ctx.state !== 'running') ctx.resume().catch(() => {});
 }
 
 export const isMuted = () => muted;
@@ -452,7 +461,7 @@ function tone(f, dur, type, vol, at, f2, pan = 0) {
 
 // one-shot sounds; vol scales by distance, pan by lateral offset [-1..1]
 export function sfx(name, vol = 1, pan = 0, pitch = 1) {
-  if (!ctx || muted || vol <= 0.01) return;
+  if (!ctx || muted || held || vol <= 0.01) return;
   ensureRunning();
   const now = ctx.currentTime;
   const v = clamp(vol, 0, 1.2);

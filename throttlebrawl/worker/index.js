@@ -18,8 +18,14 @@ const PUBLIC_WAIT_MS = 20000; // public rooms start this long after the first ri
 const COUNTDOWN_MS = 4500;
 const RESULTS_MS = 12000;
 const AFTER_FIRST_MS = 60000; // the race ends this long after the first human crosses the line
-const IDLE_KICK_MS = 15000;
+const HELLO_MS = 5000; // a connection that never says who it is gets closed
+const IDLE_KICK_MS = 150000; // silent this long = gone (a phone that is locked or in another app can come back)
+const EMPTY_LOBBY_MS = 10 * 60000; // a private lobby nobody touches for this long is closed
 const STALL_MS = 15000;
+const COAST_MS = 1000; // no report for this long: the rider's bike rolls to a stop
+const MAX_MSG = 2048; // characters
+const MSG_RATE = 40; // messages a second, with bursts up to twice that
+const TOP_SPEED = 130; // m/s, above anything a bike can do: the furthest a report may move a rider
 const REPORT_MS = 20000;
 const LOBBY_TTL_MS = 60000;
 
@@ -71,6 +77,7 @@ export class RaceRoom extends DurableObject {
     this.sim = null;
     this.lastReport = null;
     this.lastReportAt = 0;
+    this.lastUsed = Date.now();
   }
 
   async fetch(request) {
@@ -95,6 +102,9 @@ export class RaceRoom extends DurableObject {
       bike: 0,
       helmet: null,
       last: Date.now(),
+      since: Date.now(),
+      budget: MSG_RATE * 2,
+      budgetAt: Date.now(),
       lastState: 0,
       active: false,
       startX: 0,
@@ -123,7 +133,13 @@ export class RaceRoom extends DurableObject {
   }
 
   message(p, data) {
-    p.last = Date.now();
+    if (!this.players.has(p.id)) return;
+    const at = Date.now();
+    p.last = at;
+    p.budget = Math.min(MSG_RATE * 2, p.budget + ((at - p.budgetAt) / 1000) * MSG_RATE);
+    p.budgetAt = at;
+    if (p.budget < 1 || typeof data !== 'string' || data.length > MAX_MSG) return;
+    p.budget--;
     let m;
     try {
       m = JSON.parse(data);
@@ -131,14 +147,28 @@ export class RaceRoom extends DurableObject {
       return;
     }
     if (!m || typeof m !== 'object') return;
+    if (m.t !== 'ping' && m.t !== 's') this.lastUsed = at;
     switch (m.t) {
       case 'hi': {
         if (m.v !== PROTO) return this.send(p, { t: 'old' });
+        if (p.joined) return;
         p.name = cleanName(m.name);
         p.bike = Math.max(0, Math.min(BIKES.length - 1, m.bike | 0));
         const used = new Set([...this.players.values()].map((o) => o.helmet));
         p.helmet = HELMETS.find((h) => !used.has(h)) || HELMETS[0];
         p.joined = true;
+        // the same person coming back after a dropped connection takes the old one's place
+        p.sid = typeof m.sid === 'string' ? m.sid.slice(0, 24) : '';
+        for (const o of [...this.players.values()]) {
+          if (o === p || !p.sid || o.sid !== p.sid) continue;
+          if (this.host === o.id) this.host = p.id;
+          this.leave(o);
+          try {
+            o.ws.close(1000, 'replaced');
+          } catch {
+            /* already closed */
+          }
+        }
         if (!this.host) this.host = p.id;
         if (this.pub && this.phase === 'lobby' && !this.autoAt) this.autoAt = Date.now() + PUBLIC_WAIT_MS;
         this.sendRoom();
@@ -167,9 +197,12 @@ export class RaceRoom extends DurableObject {
         const nums = m.d.map(Number);
         for (let i = 0; i < nums.length; i++) if (!Number.isFinite(nums[i])) return;
         const now = Date.now();
+        const since = Math.max(0, now - p.lastState) / 1000;
         p.lastState = now;
         if (r.state === 'busted') return;
-        const maxZ = this.sim.track.end + 50;
+        // nobody gets further along the road than a bike could have carried them since the last report
+        p.maxZ = Math.max(p.maxZ, Math.min(p.maxZ + since * TOP_SPEED, r.progress + since * TOP_SPEED + 60));
+        const maxZ = Math.min(this.sim.track.end + 50, p.maxZ);
         nums[0] = clamp(nums[0], -60, maxZ);
         nums[1] = clamp(nums[1], -40, 40);
         nums[2] = clamp(nums[2], 0, 140);
@@ -192,7 +225,13 @@ export class RaceRoom extends DurableObject {
         if (r.koLockAt && this.sim.time < r.koLockAt && nums[6] === 0) return;
         if (nums[6] !== 0) r.koLockAt = 0;
         const wasDown = !r.riding;
+        const armed = r.weapon;
         const fin = unpackMotion(r, nums);
+        if (!wasDown && !r.riding) {
+          // came off by themselves: the weapon stays on the road, as in single player
+          if (armed) this.sim.dropWeapon(r, r.bside || 1);
+          this.sim.creditShove(r, r.bside || 1);
+        }
         if (r.state === 'wreck') r.out = true;
         if (Math.abs(r.z - p.startZ) > 6 || r.v > 2 || Math.abs(r.x - p.startX) > 0.5 || !r.riding) p.active = true;
         // the report is a little old: move it on to now
@@ -206,10 +245,10 @@ export class RaceRoom extends DurableObject {
           const cap = Math.max(r.maxHealth * 0.4, r.maxHealth * (1 - (r.injuries || 0) * 0.15));
           r.health = Math.round(cap);
         }
-        if (fin && !r.finished && !r.wrecked) {
+        if (fin && !r.finished && !r.wrecked && this.sim.started && r.z >= this.sim.track.length) {
           r.finished = true;
           const over = Math.max(0, r.z - this.sim.track.length);
-          r.finishTime = Math.max(0, this.sim.time - over / Math.max(10, r.v));
+          r.finishTime = Math.max(0, this.sim.time - Math.min(0.5, over / Math.max(10, r.v)));
           if (!this.firstFinish) this.firstFinish = now;
         }
         break;
@@ -239,9 +278,10 @@ export class RaceRoom extends DurableObject {
     if (this.host === p.id) this.host = [...this.players.values()].find((o) => o.joined)?.id || null;
     if (!this.players.size) {
       this.stopLoop();
-      lobby(this.env)
-        .remove(this.code)
-        .catch(() => {});
+      if (this.pub)
+        lobby(this.env)
+          .remove(this.code)
+          .catch(() => {});
       this.reset();
       return;
     }
@@ -257,7 +297,12 @@ export class RaceRoom extends DurableObject {
       phase: this.phase,
       track: this.track,
       level: this.level,
-      startIn: this.phase === 'lobby' && this.autoAt ? Math.max(0, this.autoAt - Date.now()) : 0,
+      startIn:
+        this.phase === 'lobby' && this.autoAt
+          ? Math.max(0, this.autoAt - Date.now())
+          : this.phase === 'results' && this.pub
+            ? Math.max(0, this.resultsUntil - Date.now()) + PUBLIC_WAIT_MS
+            : 0,
       players: [...this.players.values()]
         .filter((p) => p.joined)
         .map((p) => ({ id: p.id, name: p.name, bike: p.bike, helmet: p.helmet })),
@@ -297,6 +342,7 @@ export class RaceRoom extends DurableObject {
       p.active = false;
       p.startX = hr ? hr.x : 0;
       p.startZ = hr ? hr.z : 0;
+      p.maxZ = p.startZ + 20;
     }
     this.lastTick = Date.now();
     this.broadcast(this.goMsg());
@@ -316,8 +362,10 @@ export class RaceRoom extends DurableObject {
   tick() {
     const now = Date.now();
     let idleList = null;
+    const unused = this.phase === 'lobby' && !this.pub && now - this.lastUsed > EMPTY_LOBBY_MS;
     for (const p of this.players.values()) {
-      if (now - p.last > IDLE_KICK_MS) (idleList ||= []).push(p);
+      if (unused) this.send(p, { t: 'afk', idle: true });
+      if (unused || now - p.last > IDLE_KICK_MS || (!p.joined && now - p.since > HELLO_MS)) (idleList ||= []).push(p);
     }
     if (idleList) {
       for (const p of idleList) {
@@ -328,6 +376,7 @@ export class RaceRoom extends DurableObject {
         }
         this.leave(p);
       }
+      if (!this.players.size) return;
     }
     // keep the lobby's listing fresh in every phase (it forgets rooms after LOBBY_TTL_MS)
     if (now - (this.lastReportAt || 0) >= REPORT_MS) this.report(true);
@@ -338,6 +387,7 @@ export class RaceRoom extends DurableObject {
     if (this.phase === 'results') {
       if (now >= this.resultsUntil) {
         this.phase = 'lobby';
+        this.lastUsed = now;
         this.sim = null;
         this.roster = null;
         if (this.pub) this.autoAt = now + PUBLIC_WAIT_MS;
@@ -351,6 +401,12 @@ export class RaceRoom extends DurableObject {
     this.lastTick = now;
     sim.started = now >= this.startAt;
     sim.time = Math.max(0, (now - this.startAt) / 1000);
+    for (const h of sim.humans) {
+      const p = this.players.get(h.id);
+      if (!h.riding || !p || now - Math.max(p.lastState, this.startAt) < COAST_MS) continue;
+      h.v = Math.max(0, h.v - 22 * dt);
+      h.vx = 0;
+    }
     for (let i = 0; i < 3; i++) sim.step(dt / 3, {}, false, i === 0, i === 2);
     this.flushEvents();
     if (++this.ticks % SNAP_EVERY === 0) this.broadcast({ t: 'snap', now, r: sim.racers.map(packRacer) });
@@ -442,7 +498,17 @@ export class RaceRoom extends DurableObject {
           });
           break;
         case 'pickup':
-          out.push({ k: 'pickup', a, w: e.weapon });
+          out.push({ k: 'pickup', a, w: e.weapon, i: e.id });
+          break;
+        case 'drop':
+          out.push({
+            k: 'drop',
+            a,
+            i: e.p.id,
+            w: e.p.kind,
+            x: Math.round(e.p.x * 100) / 100,
+            z: Math.round(e.p.z * 100) / 100,
+          });
           break;
         case 'copKo':
           out.push({ k: 'copKo', a, o, b: e.bounty });
@@ -465,7 +531,8 @@ export class RaceRoom extends DurableObject {
 
   // lobby calls are billed requests: only when the listing changed, or as a keep-alive
   report(force = false) {
-    if (!this.code) return;
+    // private rooms are nobody else's business (and each call counts against the daily limit)
+    if (!this.code || !this.pub) return;
     const info = {
       code: this.code,
       pub: this.pub,
@@ -476,8 +543,7 @@ export class RaceRoom extends DurableObject {
     };
     const key = JSON.stringify(info),
       now = Date.now();
-    if (!force && key === this.lastReport && now - this.lastReportAt < REPORT_MS) return;
-    if (key === this.lastReport && now - this.lastReportAt < 2000) return;
+    if (key === this.lastReport && now - this.lastReportAt < (force ? 2000 : REPORT_MS)) return;
     this.lastReport = key;
     this.lastReportAt = now;
     lobby(this.env)
@@ -486,21 +552,31 @@ export class RaceRoom extends DurableObject {
   }
 }
 
-// Knows which rooms exist, for quick matchmaking and the arcade. In memory only: rooms re-report.
+// Knows which public rooms exist, for quick matchmaking and the arcade. The list is stored, because
+// Cloudflare unloads this object between calls and a forgotten room would split people who want to race.
 export class Lobby extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.rooms = new Map();
+    ctx.blockConcurrencyWhile(async () => {
+      this.rooms = new Map((await ctx.storage.get('rooms')) || []);
+    });
+  }
+  store() {
+    this.ctx.storage.put('rooms', [...this.rooms]);
   }
   prune() {
     const now = Date.now();
     for (const [code, r] of this.rooms) if (now - r.at > LOBBY_TTL_MS) this.rooms.delete(code);
   }
   report(info) {
-    if (info && typeof info.code === 'string') this.rooms.set(info.code, { info, at: Date.now() });
+    if (!info || typeof info.code !== 'string') return;
+    this.prune();
+    this.rooms.set(info.code, { info, at: Date.now() });
+    this.store();
   }
   remove(code) {
-    this.rooms.delete(code);
+    if (this.rooms.delete(code)) this.store();
   }
   // an open public room waiting to start (fullest first), else a fresh code
   quick() {
@@ -519,6 +595,7 @@ export class Lobby extends DurableObject {
       info: { code, pub: true, humans: 0, bots: 0, map: '', mode: 'lobby' },
       at: Date.now() - 45000,
     });
+    this.store();
     return code;
   }
   list() {

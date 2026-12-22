@@ -19,6 +19,7 @@
 }
 
 :root {
+  color-scheme: dark; /* dark scrollbars and lists */
   --ink: #0d0d0f;
   --asphalt: #1a1a1e;
   --panel: rgba(16, 16, 19, 0.92);
@@ -65,6 +66,10 @@ canvas#game {
   width: 100%;
   height: 100%;
   display: block;
+  transition: opacity 0.4s;
+}
+canvas#game.swap {
+  opacity: 0;
 }
 .hidden {
   display: none !important;
@@ -147,6 +152,28 @@ a.btn {
   letter-spacing: 0;
   text-transform: none;
   opacity: 0.75;
+}
+/* asking once more before something that can't be undone */
+.btn.sure {
+  background: var(--red);
+  color: #fff;
+}
+/* the focus, for people who move through menus with keys or a controller */
+body:not(.mouse) .screen .btn:focus {
+  background: var(--text);
+  color: var(--ink);
+}
+body:not(.mouse) .screen .btn.primary:focus {
+  box-shadow: inset 0 0 0 4px var(--text);
+  background: var(--hot2);
+  color: #140a05;
+}
+body:not(.mouse) .screen :is(select, input, .bike, .track):focus {
+  outline: 3px solid var(--text);
+  outline-offset: 2px;
+}
+body.mouse .screen :is(.bike, .track):focus {
+  outline: none;
 }
 .btn:disabled {
   opacity: 0.35;
@@ -250,6 +277,16 @@ a.btn {
   max-height: 100%;
   overflow-y: auto;
   touch-action: pan-y;
+}
+/* the buttons stay in reach while a long panel scrolls behind them */
+.panel > .row:last-child {
+  position: sticky;
+  bottom: -22px;
+  z-index: 3;
+  margin: 14px -24px -22px;
+  padding: 10px 24px 20px;
+  background: #121215;
+  box-shadow: 0 -10px 14px -4px #121215;
 }
 .panel.wide {
   width: min(980px, 100%);
@@ -1007,6 +1044,7 @@ input#onCode {
   font-family: var(--display);
   text-transform: uppercase;
 }
+#hud.spectating #gapText,
 #hud.spectating .hud-tl,
 #hud.spectating .hud-bl,
 #hud.spectating #mirror,
@@ -1137,12 +1175,12 @@ input#onCode {
 }
 #prog .qmark {
   position: absolute;
+  left: 0;
   top: 2px;
   width: 2px;
   height: 10px;
   background: var(--gold);
   opacity: 0;
-  transition: left 0.15s;
 }
 #prog .flag {
   position: absolute;
@@ -1154,6 +1192,7 @@ input#onCode {
 }
 #progDots i {
   position: absolute;
+  left: 0;
   top: 3px;
   width: 8px;
   height: 8px;
@@ -1563,7 +1602,7 @@ input#onCode {
 #specBar {
   position: absolute;
   left: 50%;
-  top: calc(14px + var(--sa-t));
+  top: calc(38px + var(--sa-t));
   transform: translateX(-50%);
   background: rgba(16, 16, 20, 0.82);
   border-left: 4px solid var(--gold);
@@ -1870,6 +1909,9 @@ body.touch #tip {
 #rotate {
   display: none;
 }
+#rotate .btn {
+  margin-top: 18px;
+}
 @media (orientation: portrait) and (pointer: coarse) {
   body.racing #rotate {
     position: fixed;
@@ -1927,6 +1969,20 @@ body.touch #tip {
 @media (max-height: 520px) {
   .screen {
     align-items: flex-start;
+  }
+  .panel > .row:last-child {
+    bottom: -12px;
+    margin: 8px -16px -12px;
+    padding: 8px 16px 10px;
+  }
+  body.touch #feed div:nth-child(n + 3) {
+    display: none;
+  }
+  body.touch #callout {
+    top: 40%;
+  }
+  body.touch #big {
+    top: 30%;
   }
   .logo {
     font-size: clamp(44px, 11vh, 72px);
@@ -2101,4 +2157,8 @@ body.touch #tip {
     animation: none;
     opacity: 1;
   }
+}
+.nogl {
+  padding: 2em;
+  text-align: center;
 }

@@ -20,6 +20,8 @@ const PAD_ONCE = {
   8: 'cam',
   9: 'pause',
 };
+const PAD_MENU = { 0: 'confirm', 1: 'esc', 9: 'pause', 12: 'up', 13: 'down', 14: 'left', 15: 'right' };
+const NAV_KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
 
 const CHARGE_DELAY = 0.16;
 const CHARGE_SPAN = 0.55;
@@ -47,6 +49,10 @@ export class Input {
     this.activePad = -1;
     this.usingPad = false;
     this.autoGas = false;
+    this.auto = false; // the throttle is open because of autoGas, not because someone holds it
+    this.enabled = false; // riding; otherwise a menu has the keys
+    this.navHeld = null; // menu direction held on the stick, and when it repeats
+    this.navIn = 0;
     this._knobX = 0;
     this._atkState = {
       L: { held: false, t: 0, charging: false },
@@ -76,7 +82,17 @@ export class Input {
         }
         return;
       }
-      if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+      this.usingPad = false;
+      if (!this.enabled) {
+        // menus: the browser handles Tab, Space, and Enter on a button
+        if (NAV_KEYS[e.code]) {
+          this.actions.add(NAV_KEYS[e.code]);
+          e.preventDefault();
+        } else if (!e.repeat && KEYMAP[e.code] && !(e.code === 'Enter' && e.target.closest?.('button, a')))
+          this.actions.add(KEYMAP[e.code]);
+        return;
+      }
+      if (e.code === 'Space' || e.code === 'Tab' || e.code.startsWith('Arrow')) e.preventDefault();
       if (!e.repeat) {
         if (KEYMAP[e.code]) this.actions.add(KEYMAP[e.code]);
         if (ATK_L_KEYS.has(e.code)) {
@@ -89,7 +105,6 @@ export class Input {
         }
       }
       this.keys.add(e.code);
-      this.usingPad = false;
     });
     addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
@@ -224,7 +239,7 @@ export class Input {
     this._atkState.R = { held: false, t: 0, charging: false };
     this._tapPending.L = false;
     this._tapPending.R = false;
-    this.padPrev.clear();
+    // padPrev stays: a controller button still held must not count as pressed again
     const ts = this.touch;
     ts.steer = 0;
     ts.id = null;
@@ -310,6 +325,7 @@ export class Input {
 
     // Poll all connected gamepads cleanly without locking out secondary pads
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    let nav = null;
     let chosen = null;
     for (const p of pads) {
       if (!p || !p.connected) continue;
@@ -318,6 +334,7 @@ export class Input {
       const ax3 = p.axes[3] || 0;
       const active =
         Math.abs(ax0) > PAD_DZ ||
+        Math.abs(p.axes[1] || 0) > 0.6 ||
         Math.abs(ax3) > 0.45 ||
         b(7) > 0.05 ||
         b(6) > 0.05 ||
@@ -369,12 +386,26 @@ export class Input {
         prev = [];
         this.padPrev.set(p.index, prev);
       }
-      for (const i in PAD_ONCE) {
+      const map = this.enabled ? PAD_ONCE : PAD_MENU;
+      for (let i = 0; i < p.buttons.length; i++) {
         const pressed = b(i) > 0.5;
-        if (pressed && !prev[i]) this.actions.add(PAD_ONCE[i]);
+        if (pressed && !prev[i] && map[i]) this.actions.add(map[i]);
         prev[i] = pressed;
       }
+      if (!this.enabled) {
+        const nx = p.axes[0] || 0,
+          ny = p.axes[1] || 0;
+        if (Math.abs(ny) > 0.6) nav = ny > 0 ? 'down' : 'up';
+        else if (Math.abs(nx) > 0.6) nav = nx > 0 ? 'right' : 'left';
+      }
     }
+    // the stick moves through menus too, repeating while held
+    this.navIn -= dt;
+    if (nav && (nav !== this.navHeld || this.navIn <= 0)) {
+      this.actions.add(nav);
+      this.navIn = nav === this.navHeld ? 0.13 : 0.4;
+    }
+    this.navHeld = nav;
 
     const ts = this.touch;
     if (ts.id !== null) steer = ts.steer;
@@ -385,7 +416,12 @@ export class Input {
     if (ts.block) block = true;
     if (ts.wheelie) wheelie = true;
     if (ts.lookBack) lookBack = true;
-    if (this.autoGas && !brk) thr = 1;
+    this.auto = this.autoGas && !brk && !thr;
+    if (this.auto) thr = 1;
+    if (!this.enabled) {
+      steer = thr = brk = 0;
+      heldL = heldR = block = wheelie = lookBack = false;
+    }
 
     if (this.knob) {
       const kx = Math.round((ts.id !== null ? ts.steer : 0) * 46);

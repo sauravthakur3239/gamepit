@@ -1,9 +1,10 @@
 // Online protocol shared by the race server and the browser: racer state packed into short number arrays.
 //
-// client -> server   hi {name, bike, helmet}   cfg {track, level} (host)   start (host)   bike {bike}
+// client -> server   hi {name, bike, sid}   cfg {track, level} (host)   start (host)   bike {bike}
 //                    s {d: own state}   atk {side, kick, charge}   ping {c}
 // server -> client   room {...lobby}   go {track, level, roster, startAt}   snap {now, r: [...]}
-//                    ev {e: [...]}   res {rows, track, level}   pong {c, now}   full {}
+//                    ev {e: [...]}   res {rows, track, level}   pong {c, now}   full {}   old {}
+//                    afk {idle}: taken out for sitting out a race, or because the lobby went unused
 import { WEAPONS, PUNCH, KICK } from './data.js';
 
 export const PROTO = 1;
@@ -38,7 +39,7 @@ export function packMotion(r) {
     r2(r.bx),
     r2(r.bfall),
     r.bside,
-    Math.round(r.dmg),
+    Math.floor(r.dmg), // rounding up would scrap a bike that is still riding
     (r.air ? 1 : 0) |
       (r.finished ? 2 : 0) |
       (r.nitroT > 0 ? 4 : 0) |

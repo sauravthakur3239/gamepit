@@ -6,10 +6,6 @@ import { BikeModel, carGeos, carPaint, carSharedMats, weaponGeo, vcMat } from '.
 import { blobShadow } from './shadow.js';
 import { clamp, lerp } from './sim/util.js';
 
-const NEAR = 720;
-const CAR_AHEAD = 720;
-const CAR_BEHIND = 720;
-
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _c = new THREE.Color();
@@ -387,9 +383,11 @@ class FxPool {
 
 // ---------- RaceView ----------
 export class RaceView {
-  constructor(scene, sim) {
+  // range: how far riders and cars are drawn, which is where the fog hides them
+  constructor(scene, sim, range = 720) {
     this.scene = scene;
     this.sim = sim;
+    this.range = range;
     this.isDusk = sim.track.def.id === 'city';
     this.models = new Map();
     this.state = new Map();
@@ -525,10 +523,10 @@ export class RaceView {
       }
       const hideCop = r.isCop && r.cop && r.cop.mode === 'gone' && (z < camZ - 35 || distZ > 140);
 
-      m.root.visible = !outHide && !hideCop && distZ < NEAR;
+      m.root.visible = !outHide && !hideCop && distZ < this.range;
       m.shadow.visible = m.root.visible;
       if (!m.mounted) {
-        m.rider.visible = !outHide && Math.abs(r.rz - camZ) < NEAR;
+        m.rider.visible = !outHide && Math.abs(r.rz - camZ) < this.range;
         m.riderShadow.visible = m.rider.visible;
       } else {
         m.riderShadow.visible = false;
@@ -865,7 +863,7 @@ export class RaceView {
       const c = cars[i],
         o = this.cars[i];
       const dz = c.z - camZ;
-      const vis = dz > -CAR_BEHIND && dz < CAR_AHEAD;
+      const vis = Math.abs(dz) < this.range + 12;
       o.visible = vis;
       if (!vis) continue;
       const halfL = o.userData.len * 0.35;
@@ -939,7 +937,7 @@ export class RaceView {
       if (sim.started) {
         for (let i = 0; i < this.startLamps.length; i++) this.startLamps[i].material = this.startMatGo;
       } else if (typeof sim.countdown === 'number' && Number.isFinite(sim.countdown)) {
-        const left = sim.countdown - 0.6;
+        const left = sim.countdown;
         const lit = left > 3 ? 0 : left > 2 ? 1 : left > 1 ? 2 : left > 0 ? 3 : 4;
         for (let i = 0; i < this.startLamps.length; i++) {
           this.startLamps[i].material = i < lit ? this.startMatRed : this.startMatOff;
