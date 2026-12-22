@@ -29,12 +29,21 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)'); // skip extra shake
 
 // ---------- renderer / scene ----------
 const canvas = $('game');
-const renderer = new THREE.WebGLRenderer({
-  canvas,
-  antialias: !mobile,
-  powerPreference: 'high-performance',
-  preserveDrawingBuffer: DEV,
-});
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: !mobile,
+    powerPreference: 'high-performance',
+    preserveDrawingBuffer: DEV,
+  });
+} catch (e) {
+  $('title').querySelector('.tag').textContent =
+    'This browser could not start 3D graphics. Try another browser, or turn on WebGL.';
+  for (const b of $('title').querySelectorAll('button')) b.style.display = 'none';
+  throw e;
+}
+renderer.debug.checkShaderErrors = DEV; // checking makes the browser wait for every shader
 renderer.setPixelRatio(Math.min(Math.max(1, devicePixelRatio || 1), 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;

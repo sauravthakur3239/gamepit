@@ -88,6 +88,7 @@ try {
   $('loadText').textContent = 'This browser could not start 3D graphics. Try another browser, or turn on WebGL.';
   throw e;
 }
+renderer.debug.checkShaderErrors = DEV; // checking makes the browser wait for every shader
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
