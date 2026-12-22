@@ -1,4 +1,16 @@
 /* Console-dashboard look: one big animated banner, a clean game grid, slow ambient motion, lively hovers. */
+/* the pixel font is far wider than any fallback: stretch the stand-in so nothing jumps when it arrives */
+@font-face {
+  font-family: 'Pixel Stand-in';
+  src: local('Menlo'), local('Menlo-Regular'), local('Consolas'), local('DejaVu Sans Mono'), local('Courier New');
+  size-adjust: 166%;
+  ascent-override: 60%;
+  descent-override: 0%;
+}
+/* the arcade and the game player fade into each other where the browser supports it */
+@view-transition {
+  navigation: auto;
+}
 @property --accent {
   syntax: '<color>';
   inherits: true;
@@ -14,7 +26,7 @@
   --pink: #ff3d8b;
   --cyan: #3dd9ff;
   --green: #4ade80;
-  --pixel: 'Press Start 2P', ui-monospace, monospace;
+  --pixel: 'Press Start 2P', 'Pixel Stand-in', ui-monospace, monospace;
   --sans: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   --radius: 14px;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -52,7 +64,8 @@ h3 {
   margin: 0;
 }
 .wrap {
-  width: min(1200px, 100% - 40px);
+  /* at least 20px at the sides, and clear of the notch when a phone is held sideways */
+  width: min(1200px, 100% - 2 * max(20px, env(safe-area-inset-left), env(safe-area-inset-right)));
   margin: 0 auto;
 }
 .muted {
@@ -159,7 +172,6 @@ h3 {
   transform: translateY(-1px);
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 24%, rgba(0, 0, 0, 0.5));
-  outline: none;
 }
 .resume-dot {
   width: 7px;
@@ -243,6 +255,7 @@ h3 {
   margin-top: calc(-64px - env(safe-area-inset-top));
   overflow: hidden;
   transition: --accent 0.9s;
+  touch-action: pan-y; /* sideways swipes change the game, so the browser must not claim them */
 }
 .hero-bg,
 .hero-shade {
@@ -285,21 +298,19 @@ h3 {
   content: '';
   position: absolute;
   left: 0;
-  right: 0;
   bottom: 0;
+  width: 40%;
   height: 2px;
   background: linear-gradient(90deg, transparent, var(--accent), transparent);
-  background-size: 40% 100%;
-  background-repeat: no-repeat;
   animation: scan 5s linear infinite;
   opacity: 0.8;
 }
 @keyframes scan {
   from {
-    background-position: -40% 0;
+    transform: translateX(-100%);
   }
   to {
-    background-position: 140% 0;
+    transform: translateX(250%);
   }
 }
 .hero-inner {
@@ -401,7 +412,10 @@ h3 {
 .hero-tiles {
   display: flex;
   gap: 16px;
+  position: relative;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
   padding: 10px 4px 6px;
   margin: -10px -4px 0;
   scrollbar-width: none;
@@ -420,6 +434,7 @@ h3 {
   border: 2px solid rgba(255, 255, 255, 0.14);
   background: #000;
   color: #fff;
+  text-align: left;
   cursor: pointer;
   transition:
     transform 0.35s var(--ease),
@@ -484,7 +499,6 @@ h3 {
 .hero-nav button:focus-visible {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 22%, rgba(7, 8, 15, 0.8));
-  outline: none;
 }
 .hero-meta-row {
   display: flex;
@@ -510,21 +524,22 @@ h3 {
 }
 .tile-bar i {
   display: block;
-  width: 0;
   height: 100%;
   background: var(--accent);
   box-shadow: 0 0 10px var(--accent);
+  transform: scaleX(0);
+  transform-origin: left;
 }
+/* how long each game stays in the banner: app.js moves on when this ends */
 .tile.on .tile-bar i {
   animation: fill 7s linear forwards;
 }
 .hero.paused .tile.on .tile-bar i {
-  animation: none;
-  width: 100%;
+  animation-play-state: paused;
 }
 @keyframes fill {
   to {
-    width: 100%;
+    transform: scaleX(1);
   }
 }
 .tile.on,
@@ -537,6 +552,10 @@ h3 {
     0 12px 30px rgba(0, 0, 0, 0.6),
     0 0 30px color-mix(in srgb, var(--accent) 45%, transparent);
   outline: none;
+}
+.tile:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
 }
 .tile.on img,
 .tile:hover img,
@@ -599,7 +618,11 @@ h3 {
 }
 .btn:focus-visible,
 .chip:focus-visible,
-.get-app:focus-visible {
+.get-app:focus-visible,
+.brand:focus-visible,
+.resume-pill:focus-visible,
+.hero-nav button:focus-visible,
+.install-x:focus-visible {
   outline: 2px solid #fff;
   outline-offset: 3px;
 }
@@ -871,15 +894,17 @@ h3 {
   margin-top: auto;
   padding-top: 10px;
 }
-/* the whole card is clickable through the Play link */
-.stretch {
-  position: static;
-}
-.stretch::after {
-  content: '';
+/* the whole card is one link; the Play button inside it is only drawn */
+.card-link {
   position: absolute;
   inset: 0;
-  z-index: 3;
+  z-index: 5;
+  border-radius: inherit;
+  outline: none;
+}
+.card:has(.card-link:focus-visible) {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
 }
 .card:not(.soon)::after {
   content: '';
@@ -954,6 +979,10 @@ h3 {
     opacity: 1;
     transform: translate(-50%, -50%) scale(1);
   }
+  .card:hover .btn::before {
+    left: 130%;
+    transition: left 0.6s var(--ease);
+  }
   .card:hover .btn {
     transform: translateY(-2px);
     box-shadow:
@@ -993,14 +1022,12 @@ h3 {
   border-radius: 12px;
   border: 2px solid rgba(255, 255, 255, 0.14);
   font: 22px var(--pixel);
-  color: var(--muted);
+  color: var(--gold);
   animation: bob 3s ease-in-out infinite;
 }
 @keyframes bob {
   50% {
     transform: translateY(-6px);
-    color: var(--gold);
-    border-color: rgba(255, 200, 61, 0.5);
   }
 }
 .card.soon h3 {
@@ -1024,19 +1051,13 @@ h3 {
   margin: 0;
 }
 .foot-logo {
-  margin-bottom: 12px !important;
+  width: fit-content;
+  margin: 0 auto 12px !important;
   font: 22px var(--pixel);
-  background: linear-gradient(90deg, var(--gold), var(--pink), var(--cyan), var(--gold));
-  background-size: 300% 100%;
+  background: linear-gradient(90deg, var(--gold), var(--pink) 55%, var(--cyan));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: hue 8s linear infinite;
-}
-@keyframes hue {
-  to {
-    background-position: 300% 0;
-  }
 }
 .get-app {
   margin-top: 16px;
@@ -1157,13 +1178,17 @@ h3 {
   .tile {
     flex: 1 0 0;
     width: auto;
-    min-width: 104px;
+    min-width: 128px;
     border-radius: 10px;
   }
   .tile-name {
-    left: 7px;
-    bottom: 9px;
-    font-size: 7px;
+    left: 8px;
+    bottom: 10px;
+    font-size: 8px;
+  }
+  /* swiping and the tiles do this job on a phone */
+  .hero-nav {
+    display: none;
   }
   .tile.on,
   .tile:hover {
@@ -1171,6 +1196,57 @@ h3 {
   }
   .grid {
     grid-template-columns: 1fr;
+  }
+}
+/* phone held sideways: the whole banner, Play button included, fits on one screen */
+@media (max-height: 480px) and (min-width: 560px) {
+  .hero {
+    min-height: 100vh;
+    min-height: 100dvh;
+    align-items: center;
+  }
+  .hero-inner {
+    grid-template-columns: minmax(0, 1fr) 256px;
+    align-items: center;
+    gap: 28px;
+    padding: 72px 0 16px;
+  }
+  .hero-content > * {
+    margin-bottom: 10px;
+  }
+  .hero-title {
+    font-size: clamp(22px, 4.6vw, 40px);
+  }
+  .hero-desc {
+    font-size: 14px;
+    line-height: 1.45;
+    min-height: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .hero-tags,
+  .hero-nav {
+    display: none;
+  }
+  .btn.big {
+    padding: 12px 24px;
+    font-size: 16px;
+  }
+  .hero-tiles {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    overflow: visible;
+  }
+  .tile {
+    width: auto;
+    min-width: 0;
+  }
+  .tile-name {
+    left: 8px;
+    font-size: 7.5px;
   }
 }
 @media (max-width: 520px) {

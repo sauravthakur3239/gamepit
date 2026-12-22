@@ -78,6 +78,9 @@ export default {
         },
       });
     }
+    // a mistyped or old link: send people to the games instead of a dead end
+    if (request.method === 'GET' && (request.headers.get('Accept') || '').includes('text/html'))
+      return Response.redirect(new URL('/', url).href, 302);
     return new Response('Not found', { status: 404 });
   },
 };

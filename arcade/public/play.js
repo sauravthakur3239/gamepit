@@ -2,6 +2,11 @@
 // Keeps every game inside a single shell with instant switching, safe-area inset forwarding,
 // fullscreen toggle, share/copy link, and slow-load recovery.
 // Only games listed in games.json can be loaded here.
+//
+// Messages to the game:   { type: 'arcade:safe-area', t, r, b, l }   notch and home-bar sizes in CSS px
+//                         { type: 'arcade:menu', open }              this menu opened / closed: pause if you can
+// Messages from the game: { type: 'arcade:paused' }                  answer to the above: it did pause
+//                         arcade:menu-request / menu-button / open-menu   for a game that draws its own menu button
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const iframe = $('game'),
@@ -100,8 +105,22 @@ function resetLoader(g) {
   loadStart = Date.now();
   loadingGame = true;
   slowTimer = setTimeout(() => {
-    if (loadingGame) fail(`${g?.title || 'Game'} is taking longer than usual to load.`, gameUrl);
+    if (!loadingGame) return;
+    const name = g?.title || 'Game';
+    fail(
+      navigator.onLine === false ? `You are offline. ${name} needs a connection.` : `${name} is slow to load.`,
+      gameUrl,
+    );
   }, 10000);
+}
+
+// Loads a page into the frame without adding to the browser's history. Setting iframe.src would add an entry each
+// time, and then Back (or Exit) would only step the frame back to the previous game.
+let framed = false;
+function loadFrame(url) {
+  if (framed) iframe.contentWindow.location.replace(url);
+  else iframe.src = url;
+  framed = true;
 }
 
 function renderSwitcher() {
@@ -173,12 +192,12 @@ function launchGame(g, room) {
 
   showButton(true);
   resetLoader(g);
-  iframe.src = gameUrl;
+  loadFrame(gameUrl);
 }
 
-// Handles every load (initial launch, restart, and in-place game switching), ignoring about:blank.
+// Handles every load: first launch, restart, and in-place game switching.
 iframe.addEventListener('load', () => {
-  if (!loadingGame || !iframe.src || iframe.src === 'about:blank') return;
+  if (!loadingGame) return;
   loadingGame = false;
   clearLoadTimers();
   showButton(true);
@@ -189,7 +208,8 @@ iframe.addEventListener('load', () => {
   const wait = Math.max(0, 350 - (Date.now() - loadStart));
   revealTimer = setTimeout(() => {
     loader.classList.add('done');
-    iframe.focus();
+    if (menu.hidden) iframe.focus();
+    else tellMenu(true); // opened while the game was still loading
   }, wait);
 });
 
@@ -232,12 +252,25 @@ async function start() {
 }
 
 // ------------------------------------------------------------------ menu + quick actions
+// Solo games pause while the menu is open and say so; an online match can't, so it keeps running.
+function tellMenu(open) {
+  if (gameOrigin) iframe.contentWindow?.postMessage({ type: 'arcade:menu', open }, gameOrigin);
+}
 function openMenu() {
+  if (!menu.hidden) return;
+  $('menuNote').textContent = 'The game keeps running behind this menu.';
   menu.hidden = false;
+  iframe.inert = true; // Tab stays inside the menu
+  btn.inert = true;
+  tellMenu(true);
   $('resume').focus();
 }
 function closeMenu() {
+  if (menu.hidden) return;
   menu.hidden = true;
+  iframe.inert = false;
+  btn.inert = false;
+  tellMenu(false);
   iframe.focus();
 }
 $('resume').onclick = closeMenu;
@@ -245,16 +278,24 @@ $('restart').onclick = () => {
   if (!activeGame || !gameUrl) return;
   closeMenu();
   resetLoader(activeGame);
-  iframe.src = 'about:blank';
-  setTimeout(() => {
-    iframe.src = gameUrl;
-  }, 50);
+  loadFrame(gameUrl);
 };
+// Exit goes back to the arcade page this game was opened from, which returns scrolled to the same place. A game can add
+// history entries of its own, so look that page up rather than counting on Back. Without the API it is a plain link.
 $('exit').onclick = (e) => {
-  if (document.referrer && new URL(document.referrer).origin === location.origin && history.length > 1) {
-    e.preventDefault();
-    history.back();
-  }
+  const nav = window.navigation;
+  const here = nav?.currentEntry?.index ?? 0;
+  const home = nav
+    ?.entries()
+    .slice(0, Math.max(0, here))
+    .reverse()
+    .find((x) => x.url && new URL(x.url).pathname === '/');
+  if (!home) return;
+  e.preventDefault();
+  const leave = () => (location.href = '/');
+  const went = nav.traverseTo(home.key);
+  went.committed.catch(leave);
+  went.finished.catch(() => {});
 };
 menu.addEventListener('pointerdown', (e) => {
   if (e.target === menu) closeMenu();
@@ -386,6 +427,7 @@ addEventListener('message', (e) => {
   if (type === 'arcade:menu-request') iframe.contentWindow.postMessage({ type: 'arcade:menu-ok' }, gameOrigin);
   else if (type === 'arcade:menu-button') showButton(!e.data.hidden);
   else if (type === 'arcade:open-menu') openMenu();
+  else if (type === 'arcade:paused') $('menuNote').textContent = 'Your game is paused.';
 });
 
 function sendInsets() {

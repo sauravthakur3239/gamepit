@@ -1,7 +1,6 @@
 // Builds the page from games.json and keeps the "live" numbers fresh from /api/live.
 const $ = (id) => document.getElementById(id);
 const POLL_MS = 20000;
-const HERO_MS = 7000; // how long each game stays in the banner
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let catalog = null,
   live = {},
@@ -57,30 +56,21 @@ function liveLine(g) {
 }
 
 // ------------------------------------------------------------------ hero banner
-// Each game gets a full-bleed background that slowly zooms; the banner moves on every HERO_MS,
-// or straight away when you hover / focus / tap one of the tiles along its bottom edge.
-const hero = { games: [], i: 0, timer: 0, paused: false };
+// Each game gets a full-bleed background that slowly zooms. The active tile's bar fills up in CSS, and the
+// banner moves on when it is full, so the bar and the change can never drift apart. It also changes straight
+// away when you hover / focus / tap one of the tiles along its bottom edge.
+// "holds" are the reasons to stay on the current game: the pointer or keyboard is on the banner, or it is out of view.
+const hero = { games: [], i: -1, holds: new Set() };
 
-function preconnectGames() {
-  const seen = new Set(
-    [...document.head.querySelectorAll('link[rel="preconnect"]')].map((l) => {
-      try {
-        return new URL(l.href).origin;
-      } catch {
-        return '';
-      }
-    }),
-  );
-  for (const g of catalog.games || []) {
-    try {
-      const origin = new URL(safeUrl(g.url)).origin;
-      if (origin === location.origin || seen.has(origin)) continue;
-      seen.add(origin);
-      document.head.append(el('link', { rel: 'preconnect', href: origin, crossorigin: '' }));
-    } catch {
-      /* ignore malformed URL */
-    }
-  }
+// Open the connection to a game's server as soon as someone reaches for its Play button.
+const warmed = new Set();
+function warm(e) {
+  const href = e.target.closest?.('a[href^="/play"]')?.href;
+  if (!href) return;
+  const g = catalog.games.find((x) => x.id === new URL(href).searchParams.get('g'));
+  if (!g || warmed.has(g.id)) return;
+  warmed.add(g.id);
+  document.head.append(el('link', { rel: 'preconnect', href: new URL(safeUrl(g.url)).origin }));
 }
 
 function renderHero() {
@@ -119,9 +109,18 @@ function renderHero() {
     }),
   );
   const heroEl = $('hero');
-  const tiles = $('heroTiles');
-  tiles.addEventListener('pointerenter', () => pauseHero(true));
-  tiles.addEventListener('pointerleave', () => pauseHero(false));
+  // Never swap the game under someone's pointer or keyboard focus: they may be about to press Play.
+  for (const box of [$('heroTiles'), $('heroContent')]) {
+    box.addEventListener('pointerenter', (e) => e.pointerType === 'mouse' && holdHero('pointer', true));
+    box.addEventListener('pointerleave', () => holdHero('pointer', false));
+  }
+  heroEl.addEventListener('focusin', (e) => holdHero('focus', e.target.matches(':focus-visible')));
+  heroEl.addEventListener('focusout', (e) => heroEl.contains(e.relatedTarget) || holdHero('focus', false));
+  $('heroTiles').addEventListener('animationend', (e) => {
+    if (e.animationName === 'fill') showHero((hero.i + 1) % hero.games.length);
+  });
+  if ('IntersectionObserver' in window)
+    new IntersectionObserver(([e]) => holdHero('offscreen', !e.isIntersecting)).observe(heroEl);
   // Swipe left/right across the banner on phones
   let swipeX = null;
   heroEl.addEventListener(
@@ -139,17 +138,17 @@ function renderHero() {
       const dx = e.clientX - swipeX;
       swipeX = null;
       if (Math.abs(dx) < 50 || hero.games.length < 2) return;
-      showHero((hero.i + (dx < 0 ? 1 : -1) + hero.games.length) % hero.games.length, true, true);
+      showHero((hero.i + (dx < 0 ? 1 : -1) + hero.games.length) % hero.games.length, true);
     },
     { passive: true },
   );
   heroEl.addEventListener('pointercancel', () => (swipeX = null));
   addEventListener('keydown', (e) => {
     if (e.target.closest('input, textarea, select') || hero.games.length < 2) return;
-    if (e.key === 'ArrowRight') showHero((hero.i + 1) % hero.games.length, true, true);
-    else if (e.key === 'ArrowLeft') showHero((hero.i - 1 + hero.games.length) % hero.games.length, true, true);
+    if (e.key === 'ArrowRight') showHero((hero.i + 1) % hero.games.length, true);
+    else if (e.key === 'ArrowLeft') showHero((hero.i - 1 + hero.games.length) % hero.games.length, true);
   });
-  showHero(0, 'first');
+  showHero(0);
 }
 
 function updateTileBadges() {
@@ -173,14 +172,14 @@ function heroContent(g) {
           'div.hero-nav',
           {},
           el('span', {}, `${String(idx).padStart(2, '0')} / ${String(hero.games.length).padStart(2, '0')}`),
-          el('button', { type: 'button', 'aria-label': 'Previous game', onclick: undefined }, '‹'),
-          el('button', { type: 'button', 'aria-label': 'Next game', onclick: undefined }, '›'),
+          el('button', { type: 'button', 'data-k': 'prev', 'aria-label': 'Previous game' }, '‹'),
+          el('button', { type: 'button', 'data-k': 'next', 'aria-label': 'Next game' }, '›'),
         )
       : null;
   if (nav) {
     const [prevBtn, nextBtn] = nav.querySelectorAll('button');
-    prevBtn.onclick = () => showHero((hero.i - 1 + hero.games.length) % hero.games.length, true, true);
-    nextBtn.onclick = () => showHero((hero.i + 1) % hero.games.length, true, true);
+    prevBtn.onclick = () => showHero((hero.i - 1 + hero.games.length) % hero.games.length, true);
+    nextBtn.onclick = () => showHero((hero.i + 1) % hero.games.length, true);
   }
   return [
     el(
@@ -207,9 +206,13 @@ function heroContent(g) {
     el(
       'div.actions',
       {},
-      el('a.btn.big', { href: playUrl(g) }, '▶  Play now'),
+      el('a.btn.big', { href: playUrl(g), 'data-k': 'play' }, '▶  Play now'),
       best
-        ? el('a.btn.ghost', { href: joinLink(g, best.code) }, `Join ${best.code} (${plural(best.humans, 'player')})`)
+        ? el(
+            'a.btn.ghost',
+            { href: joinLink(g, best.code), 'data-k': 'join' },
+            `Join ${best.code} (${plural(best.humans, 'player')})`,
+          )
         : null,
     ),
     // games without live counts get an empty line in its place, so every game's text is the same height
@@ -217,10 +220,18 @@ function heroContent(g) {
   ].filter(Boolean);
 }
 
-function showHero(i, animate = true, userNav = false) {
+// Redraws the banner text, keeping keyboard focus on the same control.
+function fillHero(g) {
+  const box = $('heroContent');
+  const key = box.contains(document.activeElement) ? document.activeElement.dataset.k : '';
+  box.replaceChildren(...heroContent(g));
+  if (key) (box.querySelector(`[data-k="${key}"]`) || box.querySelector('a')).focus({ preventScroll: true });
+}
+
+function showHero(i, userNav = false) {
   const g = hero.games[i];
   if (!g) return;
-  const changed = i !== hero.i || animate === 'first';
+  const changed = i !== hero.i;
   hero.i = i;
   const color = accent(g);
   document.documentElement.style.setProperty('--accent', color);
@@ -230,38 +241,26 @@ function showHero(i, animate = true, userNav = false) {
     t.classList.toggle('on', k === i);
     t.setAttribute('aria-pressed', String(k === i));
   });
-  if (userNav) {
-    const activeTile = $('heroTiles').children[i];
-    activeTile?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
-  }
+  // on phones the row of tiles scrolls sideways: keep the active one in sight without moving the page
+  const row = $('heroTiles'),
+    tile = row.children[i];
+  if (row.scrollWidth > row.clientWidth)
+    row.scrollTo({
+      left: tile.offsetLeft - (row.clientWidth - tile.offsetWidth) / 2,
+      behavior: reduced ? 'auto' : 'smooth',
+    });
   const box = $('heroContent');
-  box.replaceChildren(...heroContent(g));
-  if (changed || !box.childElementCount) {
+  box.setAttribute('aria-live', userNav ? 'polite' : 'off'); // read out only what someone asked for
+  fillHero(g);
+  if (changed) {
     box.classList.remove('enter');
     requestAnimationFrame(() => box.classList.add('enter'));
   }
-  restartBar();
-  schedule();
 }
-// the active tile's bar fills up while that game is showing
-function restartBar() {
-  const bar = $('heroTiles').querySelector('.tile.on .tile-bar i');
-  if (!bar) return;
-  bar.style.animation = 'none';
-  requestAnimationFrame(() => {
-    bar.style.animation = '';
-  });
-}
-function schedule() {
-  clearTimeout(hero.timer);
-  if (hero.paused || reduced || hero.games.length < 2) return;
-  hero.timer = setTimeout(() => showHero((hero.i + 1) % hero.games.length), HERO_MS);
-}
-function pauseHero(p) {
-  hero.paused = p;
-  $('hero').classList.toggle('paused', p);
-  if (!p) restartBar();
-  schedule();
+function holdHero(why, on) {
+  if (on) hero.holds.add(why);
+  else hero.holds.delete(why);
+  $('hero').classList.toggle('paused', hero.holds.size > 0);
 }
 
 // ------------------------------------------------------------------ live rooms list
@@ -399,13 +398,10 @@ function renderGrid() {
         {},
         el('div.card-head', {}, el('h3', {}, g.title), g.players ? el('span.card-players', {}, g.players) : null),
         el('p', {}, g.pitch),
-        el(
-          'div.row',
-          {},
-          tags(g, 3),
-          el('a.btn.sm.stretch', { href: playUrl(g), 'aria-label': `Play ${g.title}` }, 'Play'),
-        ),
+        el('div.row', {}, tags(g, 3), el('span.btn.sm', { 'aria-hidden': 'true' }, 'Play')),
       ),
+      // covers the whole card, so a click anywhere on it starts the game
+      el('a.card-link', { href: playUrl(g), 'aria-label': `Play ${g.title}` }),
     );
     slideshow(card, card.querySelector('.thumb'));
     attachTilt(card);
@@ -496,7 +492,7 @@ async function refreshLive() {
     // refresh the numbers in place without tearing down active slideshows or replaying slide-ins
     if (hero.games[hero.i]) {
       $('heroContent').classList.remove('enter');
-      $('heroContent').replaceChildren(...heroContent(hero.games[hero.i]));
+      fillHero(hero.games[hero.i]);
     }
     updateTileBadges();
     renderRooms();
@@ -647,7 +643,7 @@ async function start() {
   $('introTitle').textContent = title;
   document.title = `${title} · free browser games`;
   $('footTag').textContent = site.tagline || '';
-  preconnectGames();
+  for (const type of ['pointerover', 'pointerdown', 'focusin']) addEventListener(type, warm, { passive: true });
   renderResume();
   renderHero();
   renderRooms();
@@ -668,7 +664,7 @@ async function start() {
     true,
   );
   // the banner keeps still while the tab is in the background
-  document.addEventListener('visibilitychange', () => (document.hidden ? clearTimeout(hero.timer) : schedule()));
+  document.addEventListener('visibilitychange', () => holdHero('hidden', document.hidden));
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   await refreshLive();
   setInterval(refreshLive, POLL_MS);

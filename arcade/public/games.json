@@ -11,7 +11,7 @@
       "pitch": "Jetpack arena shooter. Fly, fight and frag in fast online matches.",
       "description": "Strap on a jetpack and battle across five maps with 14 weapons, grenades and team or free-for-all modes. Play with friends from anywhere, or jump in against bots.",
       "url": "https://jetstrike.gamepit.workers.dev",
-      "images": ["/img/jetstrike-1.webp", "/img/jetstrike-2.webp"],
+      "images": ["/img/jetstrike-1.webp", "/img/jetstrike-2.webp", "/img/jetstrike-3.webp"],
       "tags": ["Multiplayer", "Shooter", "Mobile", "Controller"],
       "players": "1–8 players + bots",
       "accent": "#ffb03a",

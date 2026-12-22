@@ -6,6 +6,10 @@
     <title>Playing · ARCADE</title>
     <meta name="theme-color" content="#000000" />
     <meta name="robots" content="noindex" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='%23ffe08a'/><stop offset='.45' stop-color='%23ffc83d'/><stop offset='1' stop-color='%23ff3d8b'/></linearGradient></defs><rect width='64' height='64' rx='14' fill='%2307080f'/><path d='M32 12 52 50 32 41.6 12 50z' fill='url(%23g)'/></svg>"
+    />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -14,12 +18,12 @@
     <meta name="apple-mobile-web-app-title" content="Arcade" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="preconnect" href="https://jetstrike.gamepit.workers.dev" crossorigin />
-    <link rel="preconnect" href="https://throttlebrawl.gamepit.workers.dev" crossorigin />
-    <link rel="preconnect" href="https://ricochet.gamepit.workers.dev" crossorigin />
-    <link rel="preconnect" href="https://haulway.gamepit.workers.dev" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bungee&family=Press+Start+2P&display=swap" />
     <style>
+      /* the arcade and this player fade into each other where the browser supports it */
+      @view-transition {
+        navigation: auto;
+      }
       :root {
         --accent: #ff2e88;
         --pixel: 'Press Start 2P', ui-monospace, monospace;
@@ -385,6 +389,10 @@
       .menu-box .opt:active {
         transform: scale(0.97);
       }
+      .menu-box :focus-visible {
+        outline: 2px solid #fff;
+        outline-offset: 2px;
+      }
       .menu-box .opt-row {
         display: flex;
         gap: 8px;
@@ -468,6 +476,13 @@
           font-size: 11px;
         }
       }
+      @media (prefers-reduced-motion: reduce) {
+        .blink,
+        .menu,
+        .menu-box {
+          animation: none;
+        }
+      }
     </style>
   </head>
   <body>
@@ -484,21 +499,22 @@
       </div>
     </div>
 
+    <!-- "*": the player moves this frame from game to game, and a bare feature name only covers the first one's address.
+         Only games listed in games.json are ever loaded here. -->
     <iframe
       id="game"
       title="Game"
       allow="
-        fullscreen;
-        gamepad;
-        autoplay;
-        accelerometer;
-        gyroscope;
-        magnetometer;
-        screen-wake-lock;
-        clipboard-write;
-        web-share;
+        fullscreen *;
+        gamepad *;
+        autoplay *;
+        accelerometer *;
+        gyroscope *;
+        magnetometer *;
+        screen-wake-lock *;
+        clipboard-write *;
+        web-share *;
       "
-      allowfullscreen
     ></iframe>
 
     <button class="menu-btn" id="menuBtn" type="button" aria-label="Open menu" aria-haspopup="dialog">☰</button>
@@ -506,7 +522,7 @@
     <div class="menu" id="menu" hidden role="dialog" aria-modal="true" aria-labelledby="menuTitle">
       <div class="menu-box">
         <p class="px">GAME MENU</p>
-        <h2 id="menuTitle">PAUSED?</h2>
+        <h2 id="menuTitle">TAKE A BREAK?</h2>
         <div class="menu-cols">
           <div class="menu-actions">
             <button class="opt main" id="resume" type="button">▶ BACK TO GAME</button>
@@ -523,7 +539,7 @@
             <div class="switch-grid" id="switchGrid" hidden></div>
           </div>
         </div>
-        <p class="note">The game keeps running behind this menu.</p>
+        <p class="note" id="menuNote" role="status">The game keeps running behind this menu.</p>
       </div>
     </div>
 
