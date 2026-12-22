@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { boxHit } from './world/scenery.js';
-import { clamp } from './util.js';
+import { clamp, TAU } from './util.js';
 
 const TYPES = {
   car: {
@@ -268,6 +268,7 @@ export class Traffic {
     this.p = new THREE.Vector3();
     this.one = new THREE.Vector3(1, 1, 1);
     this.col = new THREE.Color();
+    this.at = {}; // scratch point
   }
 
   clear() {
@@ -283,12 +284,13 @@ export class Traffic {
     return this.edgesByLen[0];
   }
 
-  spawn(px, pz, minD, maxD) {
+  // `seen(x, z, d)`: would the player watch a car appear there?
+  spawn(px, pz, minD, maxD, seen) {
     for (let attempt = 0; attempt < 24; attempt++) {
       const e = this.randomEdge();
       const i = Math.floor(Math.random() * e.n);
       const d = Math.hypot(e.x[i] - px, e.z[i] - pz);
-      if (d < minD || d > maxD) continue;
+      if (d < minD || d > maxD || (seen && seen(e.x[i] - px, e.z[i] - pz, d))) continue;
       const dir = Math.random() < 0.5 ? 1 : -1;
       const laneIdx = Math.floor(Math.random() * e.lanes.length);
       const lane = this.net.lane(e, dir, laneIdx);
@@ -375,14 +377,14 @@ export class Traffic {
     car.pitch = Math.atan2(b.y - a.y, 3);
   }
   // a point s metres along the car's path, continuing into its queued paths
-  lookPoint(car, s) {
+  lookPoint(car, s, out = {}) {
     let p = car.path,
       k = 0;
     while (s > p.len && k < car.queue.length) {
       s -= p.len;
       p = car.queue[k++];
     }
-    return this.pathPos(p, s, {});
+    return this.pathPos(p, s, out);
   }
   vmaxAt(car, s) {
     let p = car.path,
@@ -391,7 +393,45 @@ export class Traffic {
       s -= p.len;
       p = car.queue[k++];
     }
-    return p.vmax[this.pathPos(p, s, {}).i];
+    return p.vmax[this.pathPos(p, s, this.at).i];
+  }
+
+  // Who is on each roundabout: its cars, and the player's rig while it moves. Angles shrink as traffic goes round.
+  roundabouts(circles, truck) {
+    const rings = new Map();
+    const add = (node, x, z, rest, len, v, car) => {
+      if (!rings.has(node)) rings.set(node, []);
+      rings
+        .get(node)
+        .push({ a: Math.atan2(z - node.z, x - node.x), x, z, rest, len, v, car, crossing: rest < 14 || car?.s < 12 });
+    };
+    for (const c of this.cars) if (c.path.kind === 'trans') add(c.path.node, c.x, c.z, c.path.len - c.s, c.T.L, c.v, c);
+    if (Math.abs(truck.v) > 0.4)
+      for (const [x, z] of circles) {
+        const node = this.net.ringAt(x, z, 0);
+        if (node) add(node, x, z, 1e9, 2.6, Math.abs(truck.v), null);
+      }
+    return rings;
+  }
+
+  // Distance to the point where a car about to enter a roundabout must wait, or null when the way is clear.
+  giveWay(car, rings) {
+    const next = car.queue[0];
+    if (car.path.kind !== 'lane' || !next || next.kind !== 'trans') return null;
+    const rest = car.path.len - car.s - car.T.L / 2; // from its front bumper to the edge of the ring
+    if (rest > 32 || rest < -0.5 || (car.v * car.v) / (2 * Math.max(0.5, rest + 1)) > 5) return null;
+    const on = rings.get(next.node);
+    if (!on) return null;
+    const { x, z } = next.node;
+    const entry = Math.atan2(next.z[0] - z, next.x[0] - x);
+    for (const o of on) {
+      const r = Math.hypot(o.x - x, o.z - z);
+      let arc = (((o.a - entry) % TAU) + TAU) % TAU;
+      if (arc > TAU - 0.35) arc -= TAU; // only just past the entry
+      const away = arc * r;
+      if (away < 9 + o.v * 1.9 && o.rest > away - 2) return rest + 2.4;
+    }
+    return null;
   }
 
   update(dt, truck) {
@@ -409,12 +449,16 @@ export class Traffic {
         }
       }
       const first = this.cars.length === 0;
+      // new cars appear behind the player, or far enough ahead to fade in with the haze
+      const ahead = (dx, dz, d) => d < 560 && dx * truck.fwdX + dz * truck.fwdZ > d * 0.3;
       for (let k = 0; k < (first ? this.target : 2) && this.cars.length < this.target; k++)
-        this.spawn(px, pz, first ? 70 : 280, 780);
+        this.spawn(px, pz, first ? 70 : 280, 780, first ? null : ahead);
     }
     const circles = truck.circles();
+    const rings = this.roundabouts(circles, truck);
     const tfx = truck.fwdX,
       tfz = truck.fwdZ;
+    const at = this.at;
     const hits = [];
     for (const car of this.cars) {
       // leader on the same path or the next one
@@ -438,28 +482,53 @@ export class Traffic {
           }
         }
       }
-      // the player's rig
+      // roundabouts: wait for whoever is on the ring, then keep behind them
+      const wait = this.giveWay(car, rings);
+      if (wait !== null && wait < gap) {
+        gap = wait;
+        lv = 0;
+      }
+      if (car.path.kind === 'trans') {
+        const { node } = car.path;
+        const r = Math.hypot(car.x - node.x, car.z - node.z);
+        const a = Math.atan2(car.z - node.z, car.x - node.x);
+        const crossing = car.path.len - car.s < 14 || car.s < 12;
+        for (const o of rings.get(node) || []) {
+          if (o.car === car || (o.car && o.car.path === car.path)) continue;
+          // side by side on the two rings is fine, unless one of them is just coming on or going off
+          if (!crossing && !o.crossing && Math.abs(Math.hypot(o.x - node.x, o.z - node.z) - r) > 2.8) continue;
+          const arc = ((((a - o.a) % TAU) + TAU) % TAU) * r;
+          if (arc > 30 || arc > car.path.len - car.s + 4 || arc < 0.5) continue;
+          const g = arc - (o.len + car.T.L) / 2;
+          if (g < gap) {
+            gap = g;
+            lv = o.v;
+          }
+        }
+      }
+      // the player's rig, anywhere along the way this car is about to go
       const fx = Math.sin(car.heading),
         fz = Math.cos(car.heading);
       const dpx = px - car.x,
         dpz = pz - car.z;
       if (dpx * dpx + dpz * dpz < 90 * 90) {
-        for (const [cx, cz, r] of circles) {
-          const dx = cx - car.x,
-            dz = cz - car.z;
-          const f = dx * fx + dz * fz,
-            l = dx * -fz + dz * fx;
-          if (f > 0 && f < 70 && Math.abs(l) < car.T.W / 2 + r + 0.5) {
-            const g = f - r - car.T.L / 2;
+        const reach = Math.min(70, 14 + car.v * 3.5);
+        look: for (let ds = car.T.L / 2; ds < reach; ds += 2.5) {
+          this.lookPoint(car, car.s + ds, at);
+          for (const [cx, cz, r] of circles) {
+            const near = car.T.W / 2 + r + 0.35;
+            if ((cx - at.x) ** 2 + (cz - at.z) ** 2 > near * near) continue;
+            const g = ds - car.T.L / 2 - 1;
             if (g < gap) {
               gap = g;
               lv = Math.max(0, truck.v * (tfx * fx + tfz * fz));
             }
+            break look;
           }
         }
       }
       // desired speed: limit, curves ahead
-      let v0 = Math.min(car.path.vmax[this.pathPos(car.path, car.s, {}).i], 25) * car.factor;
+      let v0 = Math.min(car.path.vmax[this.pathPos(car.path, car.s, at).i], 25) * car.factor;
       for (const ahead of [12, 30, 55]) {
         const va = this.vmaxAt(car, car.s + ahead) * car.factor;
         v0 = Math.min(v0, Math.sqrt(va * va + 2 * 2.0 * ahead));
@@ -511,9 +580,17 @@ export class Traffic {
     }
     for (const { car, h, part, off } of hits) {
       const before = Math.abs(truck.v);
+      // whoever was moving into the other one is to blame
+      const mine = -truck.v * (tfx * h.nx + tfz * h.nz),
+        theirs = car.v * (Math.sin(car.heading) * h.nx + Math.cos(car.heading) * h.nz);
       truck.applyHit(h.nx, h.nz, h.depth, part, off, true);
-      if (car.crashed <= 0 && before > 1.2)
-        truck.events.push({ type: 'hitcar', car, impact: clamp(before * 0.55, 2, 10) });
+      if (car.crashed <= 0 && (before > 1.2 || theirs > 2))
+        truck.events.push({
+          type: 'hitcar',
+          car,
+          fault: mine > 1 && mine > theirs,
+          impact: clamp(Math.max(before * 0.55, theirs * 0.4), 2, 10),
+        });
       car.crashed = 5;
       car.v *= 0.3;
     }

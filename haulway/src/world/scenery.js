@@ -43,10 +43,10 @@ export class Colliders {
     });
     return best;
   }
-  overlaps(x, z, r) {
+  overlaps(x, z, r, tag = null) {
     let any = false;
     this.hash.query(x, z, r + 2, (c) => {
-      if (!any && (c.t === 'c' ? circleHit(x, z, r, c) : boxHit(x, z, r, c))) any = true;
+      if (!any && (!tag || c.tag === tag) && (c.t === 'c' ? circleHit(x, z, r, c) : boxHit(x, z, r, c))) any = true;
     });
     return any;
   }
@@ -624,15 +624,25 @@ export function buildScenery(net, terrain, scene, quality) {
     t++;
   }
 
-  // --- speed cameras on the middle of some highways
+  // --- speed cameras where some highways slow down for a town, 70 m into the lower limit
   const cameras = [];
   const camMat = new THREE.MeshLambertMaterial({ color: '#d9a400' });
   net.edges
     .filter((e) => e.kind === 'highway')
     .forEach((e, k) => {
       if (k % 2) return;
-      const i = Math.floor(e.n * 0.5),
-        dir = k % 4 === 0 ? 1 : -1;
+      const slowdown = (dir) => {
+        for (let i = dir > 0 ? 1 : e.n - 2; i > 0 && i < e.n - 1; i += dir)
+          if (e.lim[i] < e.lim[i - dir]) {
+            const at = e.s[i] + 70 * dir;
+            while (i > 1 && i < e.n - 2 && (e.s[i] - at) * dir < 0) i += dir;
+            return { i, dir };
+          }
+        return null;
+      };
+      const spot = slowdown(k % 4 === 0 ? 1 : -1) || slowdown(k % 4 === 0 ? -1 : 1);
+      if (!spot) return;
+      const { i, dir } = spot;
       const tx = e.tx[i] * dir,
         tz = e.tz[i] * dir;
       const off = e.halfW + 1.5;
@@ -647,7 +657,7 @@ export function buildScenery(net, terrain, scene, quality) {
       box.rotation.y = Math.atan2(tx, tz);
       group.add(pole, box);
       col.circle(x, z, 0.25, 'pole');
-      cameras.push({ x, z, edge: e, i, dir, limit: e.lim[i] });
+      cameras.push({ x, z, tx, tz, limit: e.lim[i] });
     });
 
   // --- trees

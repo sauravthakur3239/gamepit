@@ -428,6 +428,7 @@ export class Truck {
   }
 
   crash(impact) {
+    this.cruise = 0;
     const dmg = (impact - 1.5) * 0.012;
     this.damage = clamp(this.damage + dmg, 0, 1);
     if (this.trailer)
@@ -504,9 +505,9 @@ export class Truck {
     m.headMat.emissiveIntensity = this.lights ? 3.4 : 0.35;
     m.drlMat.emissiveIntensity = this.lights ? 2.6 : 0.75;
     m.reverseMat.emissiveIntensity = this.gear < 0 ? 2.8 : 0;
-    const blink = this.indicator && Math.floor(this.time * 2.6) % 2 === 0;
-    m.indL.emissiveIntensity = (blink && this.indicator < 0) || (this.hazard && blink) ? 4 : 0;
-    m.indR.emissiveIntensity = (blink && this.indicator > 0) || (this.hazard && blink) ? 4 : 0;
+    this.blink = Math.floor(this.time * 2.6) % 2 === 0; // the dashboard arrows use this too
+    m.indL.emissiveIntensity = this.blink && (this.indicator < 0 || this.hazard) ? 4 : 0;
+    m.indR.emissiveIntensity = this.blink && (this.indicator > 0 || this.hazard) ? 4 : 0;
     m.spot.intensity = this.lights ? 140 : 0;
     if (m.dashMat) m.dashMat.emissiveIntensity = this.lights ? 1.15 : 0.78;
     const t = this.trailer;

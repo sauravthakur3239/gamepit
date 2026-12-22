@@ -101,9 +101,28 @@ button {
 }
 button:focus-visible,
 select:focus-visible,
-input:focus-visible {
+input:focus-visible,
+body:not(.mouse) .screen :focus {
   outline: 3px solid var(--amber);
   outline-offset: 2px;
+}
+.dest.primary:focus-visible,
+body:not(.mouse) .screen .dest.primary:focus,
+.svc button:focus-visible,
+.job button:focus-visible {
+  outline-color: #fff;
+}
+body.mouse :focus-visible {
+  outline: none;
+}
+/* asking once more before something that costs money */
+button.sure,
+.dest.sure {
+  background: var(--red) !important;
+  color: #fff !important;
+}
+button.poor {
+  opacity: 0.5;
 }
 .muted {
   color: var(--muted);
@@ -387,7 +406,9 @@ kbd {
 }
 
 #toasts {
-  position: absolute;
+  position: fixed;
+  z-index: 15;
+  pointer-events: none;
   top: calc(16px + var(--sa-t));
   left: 50%;
   transform: translateX(-50%);
@@ -396,6 +417,12 @@ kbd {
   gap: 6px;
   align-items: center;
   perspective: 600px;
+}
+/* in a menu messages come from below, clear of its tabs and headings */
+body.menu #toasts,
+body.menu.touch #toasts {
+  top: auto;
+  bottom: calc(18px + var(--sa-b));
 }
 .toast {
   padding: 9px 18px;
@@ -1273,6 +1300,15 @@ button:disabled:hover {
   gap: 8px;
   align-items: flex-end;
 }
+.map-zoom {
+  display: flex;
+  gap: 8px;
+}
+.map-zoom button {
+  width: 48px;
+  font-size: 22px;
+  line-height: 1;
+}
 .map-info {
   padding: 10px 14px;
   font-size: 14px;
@@ -1554,7 +1590,7 @@ button:disabled:hover {
   border: none;
   background: var(--amber);
   color: var(--ink);
-  font: 800 30px var(--display);
+  font: 800 24px var(--display);
   box-shadow:
     0 4px 0 var(--amber-deep),
     0 0 0 6px rgba(255, 170, 28, 0.25);
@@ -1701,6 +1737,9 @@ body.touch #prompt {
   bottom: calc(210px + var(--sa-b));
   font-size: 14px;
 }
+body.touch #promptKey {
+  display: none;
+}
 body.touch #rearcam {
   width: 220px;
   height: 124px;
@@ -1846,7 +1885,29 @@ body.touch #rearcam {
     bottom: calc(128px + var(--sa-b));
     width: 62px;
     height: 62px;
-    font-size: 25px;
+    font-size: 21px;
+  }
+  /* the rear camera takes the middle: the button goes under it, not over its parking readout */
+  body.touch #rearcam {
+    top: calc(76px + var(--sa-t));
+    height: 116px;
+  }
+  body.touch #rearcam:not(.hidden) ~ #touch #tAct {
+    bottom: auto;
+    top: calc(200px + var(--sa-t));
+  }
+  .tab {
+    max-height: calc(100vh - 196px - var(--sa-t) - var(--sa-b));
+    max-height: calc(100dvh - 196px - var(--sa-t) - var(--sa-b));
+  }
+  .tabs {
+    margin: 2px 0 8px;
+  }
+  .tabs button {
+    padding: 6px 12px;
+  }
+  #yardClose {
+    margin-top: 6px;
   }
   body.touch #mini {
     width: 104px;
@@ -1855,7 +1916,7 @@ body.touch #rearcam {
 }
 @media (max-width: 740px) and (max-height: 500px) {
   body.touch #tButtons {
-    right: calc(182px + var(--sa-r));
+    right: calc(194px + var(--sa-r));
     gap: 4px;
   }
   body.touch #tButtons button {
@@ -1899,7 +1960,7 @@ body.touch #rearcam {
   }
   body.touch #toasts {
     top: auto;
-    bottom: calc(300px + var(--sa-b));
+    bottom: calc(352px + var(--sa-b));
     width: 92vw;
   }
   body.touch .toast {
@@ -1910,7 +1971,8 @@ body.touch #rearcam {
     right: calc(10px + var(--sa-r));
     left: auto;
     bottom: calc(200px + var(--sa-b));
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
     gap: 6px;
   }
   body.touch #tButtons button {
@@ -1924,13 +1986,19 @@ body.touch #rearcam {
     bottom: calc(250px + var(--sa-b));
     font-size: 14px;
     white-space: normal;
-    max-width: calc(100vw - 140px - var(--sa-l) - var(--sa-r));
+    left: calc(10px + var(--sa-l));
+    right: calc(114px + var(--sa-r));
+    transform: none;
+    width: fit-content;
+    margin-inline: auto;
   }
   body.touch #tAct {
     bottom: calc(170px + var(--sa-b));
   }
   body.touch #rearcam {
     top: auto;
+    left: calc(10px + var(--sa-l));
+    transform: none;
     bottom: calc(330px + var(--sa-b));
   }
 }

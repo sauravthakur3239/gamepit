@@ -25,6 +25,24 @@ const KEYMAP = {
   Digit3: 'cam3',
 };
 
+// controller buttons while driving, and while a menu is open
+const PAD_DRIVE = {
+  0: 'interact',
+  2: 'lights',
+  3: 'camera',
+  4: 'indL',
+  5: 'indR',
+  8: 'map',
+  9: 'pause',
+  11: 'hazard',
+  12: 'cruisePad',
+  13: 'cruiseDown',
+  14: 'indL',
+  15: 'indR',
+};
+const PAD_MENU = { 0: 'ok', 1: 'back', 8: 'back', 9: 'back', 12: 'up', 13: 'down', 14: 'left', 15: 'right' };
+const NAV_KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+
 export class Input {
   constructor(canvas, touchRoot) {
     this.keys = new Set();
@@ -43,19 +61,31 @@ export class Input {
     this.kbBrk = 0;
     this.touch = matchMedia('(pointer: coarse)').matches;
     this.usingPad = false;
-    this.padPrev = [];
+    this.padPrev = {}; // buttons held on each controller last frame
+    this.navHeld = null; // menu direction held on the stick, and when it repeats
+    this.navIn = 0;
     this.touchState = { steer: 0, steerId: null, x0: 0, gas: false, brake: false, horn: false };
-    this.enabled = true;
+    this.enabled = true; // driving; otherwise a menu has the keys
 
     addEventListener('keydown', (e) => {
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
+      const field = e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT';
+      this.usingPad = false;
+      if (!this.enabled) {
+        // menus: the browser handles Tab, Enter and Space; Escape works even in a field
+        if (NAV_KEYS[e.code] && !field) {
+          this.actions.add(NAV_KEYS[e.code]);
+          e.preventDefault();
+        } else if (e.code === 'Escape') this.actions.add('back');
+        else if (!e.repeat && !field && KEYMAP[e.code] && !(e.code === 'Enter' && e.target.closest?.('button')))
+          this.actions.add(KEYMAP[e.code]);
+        return;
+      }
       if (e.code === 'Tab' || e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
       if (!e.repeat && KEYMAP[e.code]) this.actions.add(KEYMAP[e.code]);
       this.keys.add(e.code);
-      this.usingPad = false;
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
-    addEventListener('blur', () => this.keys.clear());
+    addEventListener('blur', () => this.release());
 
     // mouse drag looks around; wheel zooms
     let drag = null;
@@ -90,8 +120,8 @@ export class Input {
   bindTouch(root, canvas) {
     const ts = this.touchState;
     const wheelZone = root.querySelector('#tWheel');
-    const wheelImg = root.querySelector('#tWheelImg');
-    this.wheelImg = wheelImg;
+    this.wheelImg = root.querySelector('#tWheelImg');
+    this.pedals = root.querySelectorAll('#tPedals button');
     wheelZone.addEventListener('pointerdown', (e) => {
       ts.steerId = e.pointerId;
       ts.x0 = e.clientX;
@@ -163,6 +193,12 @@ export class Input {
   clearActions() {
     this.actions.clear();
   }
+  // let go of everything (the window lost focus, or a menu opened under the player's fingers)
+  release() {
+    this.keys.clear();
+    Object.assign(this.touchState, { steer: 0, steerId: null, gas: false, brake: false, horn: false });
+    for (const p of this.pedals || []) p.classList.remove('on');
+  }
 
   update(dt) {
     const k = this.keys;
@@ -187,6 +223,7 @@ export class Input {
 
     // gamepad
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    let nav = null;
     for (const p of pads) {
       if (!p || !p.connected) continue;
       const b = (i) => (p.buttons[i] ? p.buttons[i].value : 0);
@@ -197,9 +234,22 @@ export class Input {
       const sx = ax(0),
         rt = b(7),
         lt = b(6);
-      const any = Math.abs(sx) > 0 || rt > 0.05 || lt > 0.05 || p.buttons.some((x) => x.pressed);
-      if (any) this.usingPad = true;
-      if (!this.usingPad) continue;
+      const any =
+        Math.abs(sx) > 0 || Math.abs(ax(1)) > 0.5 || rt > 0.05 || lt > 0.05 || p.buttons.some((x) => x.pressed);
+      if (any) this.usingPad = p.index;
+      if (this.usingPad !== p.index) continue;
+      const prev = (this.padPrev[p.index] ||= []);
+      p.buttons.forEach((x, i) => {
+        const pressed = x.value > 0.5;
+        const act = (this.enabled ? PAD_DRIVE : PAD_MENU)[i];
+        if (pressed && !prev[i] && act) this.actions.add(act);
+        prev[i] = pressed;
+      });
+      if (!this.enabled) {
+        if (Math.abs(p.axes[0]) > 0.6) nav = p.axes[0] > 0 ? 'right' : 'left';
+        if (Math.abs(p.axes[1]) > 0.6) nav = p.axes[1] > 0 ? 'down' : 'up';
+        break;
+      }
       if (Math.abs(sx) > 0) {
         steer = Math.sign(sx) * sx * sx;
         analog = true;
@@ -210,27 +260,15 @@ export class Input {
       horn = horn || b(10) > 0.5;
       this.lookX += ax(2) * 0.05;
       this.lookY += ax(3) * 0.03;
-      const map = {
-        0: 'interact',
-        2: 'lights',
-        3: 'camera',
-        4: 'indL',
-        5: 'indR',
-        9: 'pause',
-        8: 'map',
-        12: 'cruise',
-        13: 'cruiseDown',
-        14: 'indL',
-        15: 'indR',
-        11: 'hazard',
-      };
-      for (const i in map) {
-        const pressed = b(i) > 0.5;
-        if (pressed && !this.padPrev[i]) this.actions.add(map[i]);
-        this.padPrev[i] = pressed;
-      }
       break;
     }
+    // the stick moves through menus too, repeating while held
+    this.navIn -= dt;
+    if (nav && (nav !== this.navHeld || this.navIn <= 0)) {
+      this.actions.add(nav);
+      this.navIn = nav === this.navHeld ? 0.13 : 0.4;
+    }
+    this.navHeld = nav;
     // touch
     const ts = this.touchState;
     if (ts.steerId !== null || ts.gas || ts.brake) {
@@ -242,7 +280,11 @@ export class Input {
       if (ts.brake) br = 1;
     }
     horn = horn || ts.horn;
-    if (this.wheelImg) this.wheelImg.style.transform = `rotate(${(ts.steerId !== null ? ts.steer : 0) * 120}deg)`;
+    const turn = Math.round(ts.steer * 120);
+    if (this.wheelImg && turn !== this.wheelTurn) {
+      this.wheelTurn = turn;
+      this.wheelImg.style.transform = `rotate(${turn}deg)`;
+    }
 
     if (!this.enabled) {
       steer = 0;

@@ -1,9 +1,11 @@
 // All sound is synthesized: a diesel engine that follows rpm and load, turbo, wind, tyres,
 // air brakes, horn, indicator clicks, reverse beeper and a few UI sounds.
+import { store } from './store.js';
+
 let ctx = null,
   master = null,
-  muted = localStorage.getItem('haulway.muted') === '1';
-const storedVol = localStorage.getItem('haulway.volume');
+  muted = store.get('haulway.muted') === '1';
+const storedVol = store.get('haulway.volume');
 let volume = storedVol === null || storedVol === '' ? 0.8 : Number(storedVol);
 if (!Number.isFinite(volume)) volume = 0.8;
 volume = Math.min(1, Math.max(0, volume));
@@ -23,18 +25,24 @@ export function unlockAudio() {
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     buildEngine();
   }
-  if (ctx.state === 'suspended') ctx.resume();
+  // iOS also uses 'interrupted' (after a call, Siri or switching apps)
+  if (ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch(() => {});
+}
+// Stop all sound at once (the tab is hidden, or the arcade's menu is open) and start it again.
+export function holdAudio(on) {
+  if (on) ctx?.suspend().catch(() => {});
+  else if (ctx) unlockAudio();
 }
 export const isMuted = () => muted;
 export function setMuted(m) {
   muted = m;
-  localStorage.setItem('haulway.muted', m ? '1' : '0');
+  store.set('haulway.muted', m ? '1' : '0');
   if (master) master.gain.value = m ? 0 : volume;
 }
 export const getVolume = () => volume;
 export function setVolume(v) {
   volume = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.8;
-  localStorage.setItem('haulway.volume', String(volume));
+  store.set('haulway.volume', volume);
   if (master && !muted) master.gain.value = volume;
 }
 

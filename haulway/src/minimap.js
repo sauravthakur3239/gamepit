@@ -175,32 +175,32 @@ export class MapView {
     ctx.fillText('N', nx, ny + 1);
   }
 
+  // `w`, `h` and `view.scale` are in CSS pixels; the caller scales the context for sharp screens
   drawFull(ctx, w, h, view, truck, route, dest) {
     ctx.fillStyle = '#25331f';
     ctx.fillRect(0, 0, w, h);
     const T = this.drawNetwork(ctx, view.x, view.z, view.scale, 0, w, h, route, 1.4);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    const small = view.scale < 0.1; // zoomed right out: only the towns, so the names don't run together
     for (const n of this.net.nodes) {
-      if (n.kind !== 'ring') continue;
+      if (n.kind !== 'ring' || (small && !n.city)) continue;
       const [x, y] = T(n.x, n.z);
-      ctx.font = n.city ? 'bold 15px "Segoe UI", sans-serif' : '12px "Segoe UI", sans-serif';
+      ctx.font = n.city ? '700 15px Barlow, sans-serif' : '600 12px Barlow, sans-serif';
       ctx.lineWidth = 4;
+      ctx.lineJoin = 'round';
       ctx.strokeStyle = 'rgba(0,0,0,0.7)';
       ctx.strokeText(n.name, x, y - 18);
       ctx.fillStyle = n.city ? '#fff' : '#c8d0d8';
       ctx.fillText(n.name, x, y - 18);
-      if (n.city) {
-        ctx.font = '11px "Segoe UI", sans-serif';
+      if (n.city && !small) {
+        ctx.font = '600 12px Barlow, sans-serif';
         ctx.strokeText(n.company, x, y + 20);
         ctx.fillStyle = '#ffcf7a';
         ctx.fillText(n.company, x, y + 20);
       }
     }
-    if (dest) {
-      const [x, y] = T(dest.x, dest.z);
-      flag(ctx, x, y);
-    }
+    if (dest) flag(ctx, ...T(dest.x, dest.z));
     const [tx, ty] = T(truck.x, truck.z);
     ctx.save();
     ctx.translate(tx, ty);
@@ -217,7 +217,6 @@ export class MapView {
     ctx.fill();
     ctx.stroke();
     ctx.restore();
-    return T;
   }
 }
 

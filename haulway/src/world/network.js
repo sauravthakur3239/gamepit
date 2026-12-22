@@ -236,7 +236,9 @@ export class Network {
 
   // nearest road centre line within maxD: { edge, i, t, d (signed, + = right of A→B), dist, s, y }
   nearestRoad(x, z, maxD = 40) {
-    let best = null,
+    let edge = null,
+      bestI = 0,
+      bestT = 0,
       bestD = maxD;
     this.hash.query(x, z, maxD, (key) => {
       const e = this.edges[key >> 12],
@@ -250,17 +252,22 @@ export class Network {
         sz = bz - az,
         l2 = sx * sx + sz * sz;
       const t = clamp(((x - ax) * sx + (z - az) * sz) / l2, 0, 1);
-      const qx = ax + sx * t,
-        qz = az + sz * t;
-      const dist = Math.hypot(x - qx, z - qz);
+      const dist = Math.hypot(x - ax - sx * t, z - az - sz * t);
       if (dist < bestD) {
         bestD = dist;
-        const l = Math.sqrt(l2);
-        const d = ((x - qx) * -sz + (z - qz) * sx) / l; // right of direction (-tz, tx)
-        best = { edge: e, i, t, d, dist, s: e.s[i] + (e.s[i + 1] - e.s[i]) * t, y: e.y[i] + (e.y[i + 1] - e.y[i]) * t };
+        edge = e;
+        bestI = i;
+        bestT = t;
       }
     });
-    return best;
+    if (!edge) return null;
+    const e = edge,
+      i = bestI,
+      t = bestT;
+    const sx = e.x[i + 1] - e.x[i],
+      sz = e.z[i + 1] - e.z[i];
+    const d = ((x - e.x[i] - sx * t) * -sz + (z - e.z[i] - sz * t) * sx) / Math.hypot(sx, sz); // right of (-tz, tx)
+    return { edge, i, t, d, dist: bestD, s: e.s[i] + (e.s[i + 1] - e.s[i]) * t, y: e.y[i] + (e.y[i + 1] - e.y[i]) * t };
   }
 
   ringAt(x, z, pad = 0) {

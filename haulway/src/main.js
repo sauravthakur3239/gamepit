@@ -11,7 +11,9 @@ import { makeOffers, settle, levelFromXp, xpForLevel } from './jobs.js';
 import { Input } from './input.js';
 import { Sky } from './sky.js';
 import { MapView } from './minimap.js';
-import { unlockAudio, updateAudio, sfx, isMuted, setMuted, getVolume, setVolume } from './audio.js';
+import { unlockAudio, holdAudio, updateAudio, sfx, isMuted, setMuted, getVolume, setVolume } from './audio.js';
+import { store } from './store.js';
+import { focusMain, moveFocus, pressFocused } from './menunav.js';
 import { clamp, lerp, wrapAngle, fmtMoney, fmtDist, fmtClock, fmtDuration, TAU } from './util.js';
 import {
   initFx,
@@ -43,30 +45,49 @@ const FUEL_PRICE = 1.45,
 // ---------- settings ----------
 const settings = Object.assign(
   { quality: 'auto', draw: '2200', traffic: '1', steer: '1' },
-  JSON.parse(localStorage.getItem('haulway.settings') || '{}'),
+  store.json('haulway.settings', {}),
 );
-const saveSettings = () => localStorage.setItem('haulway.settings', JSON.stringify(settings));
+const saveSettings = () => store.set('haulway.settings', JSON.stringify(settings));
 const quality = settings.quality === 'auto' ? (mobile ? 1 : 2) : Number(settings.quality);
 let runtimeTier = settings.quality === 'auto' ? 2 : quality;
 
 // ---------- safe area (arcade host iframe inset forwarding) ----------
+// ---------- and its menu: the game stops while that is open ----------
+let held = false;
+let menuPaused = false; // it was that menu that paused the game, so closing it drives on
 addEventListener('message', (e) => {
   const d = e.data;
-  if (parent === window || e.source !== parent || d?.type !== 'arcade:safe-area') return;
-  for (const k of ['t', 'r', 'b', 'l']) {
-    document.documentElement.style.setProperty(`--host-sa-${k}`, Math.max(0, Math.min(120, +d[k] || 0)) + 'px');
+  if (parent === window || e.source !== parent) return;
+  if (d?.type === 'arcade:safe-area') {
+    for (const k of ['t', 'r', 'b', 'l'])
+      document.documentElement.style.setProperty(`--host-sa-${k}`, Math.max(0, Math.min(120, +d[k] || 0)) + 'px');
+    dispatchEvent(new Event('resize'));
+  } else if (d?.type === 'arcade:menu') {
+    if (d.open) {
+      // clicking the arcade's button takes the focus away first, which already pauses the game
+      menuPaused = G.state === 'drive' || (G.state === 'pause' && performance.now() - G.blurredAt < 700);
+      if (G.state === 'drive') pause();
+      e.source.postMessage({ type: 'arcade:paused' }, e.origin);
+    } else if (menuPaused && G.state === 'pause') drive();
+    held = !!d.open;
+    holdAudio(held);
   }
-  dispatchEvent(new Event('resize'));
 });
 
 // ---------- renderer ----------
 const canvas = $('game');
-const renderer = new THREE.WebGLRenderer({
-  canvas,
-  antialias: !mobile,
-  powerPreference: 'high-performance',
-  preserveDrawingBuffer: DEV,
-});
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: !mobile,
+    powerPreference: 'high-performance',
+    preserveDrawingBuffer: DEV,
+  });
+} catch (e) {
+  $('loadText').textContent = 'This browser could not start 3D graphics. Try another browser, or turn on WebGL.';
+  throw e;
+}
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -89,12 +110,15 @@ function pixelRatio() {
   // Auto: start crisp on both desktop & mobile; never drop below 1.25 on hiDPI screens
   return runtimeTier >= 2 ? Math.min(dpr, 2) : runtimeTier === 1 ? Math.min(dpr, 1.5) : Math.min(dpr, 1.25);
 }
+const mini = { w: 220, h: 220 }; // its size on the page, measured here only
+let rearBox = null; // where the rear camera's picture goes, measured when it appears
+let stale = true; // the picture needs drawing again although the game is paused
 function syncMiniSize() {
   const mc = $('mini');
-  if (!mc) return;
+  rearBox = null;
   const r = mc.getBoundingClientRect();
-  const cssW = Math.round(r.width) || (mobile ? 120 : 220);
-  const cssH = Math.round(r.height) || cssW;
+  const cssW = (mini.w = Math.round(r.width) || (mobile ? 120 : 220));
+  const cssH = (mini.h = Math.round(r.height) || cssW);
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const pw = Math.round(cssW * dpr);
   const ph = Math.round(cssH * dpr);
@@ -110,13 +134,13 @@ function resize() {
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   syncMiniSize();
-  if (G.state === 'map') {
-    const c = $('bigmap');
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-    c.width = Math.round(w * dpr);
-    c.height = Math.round(h * dpr);
-    drawBigMap();
-  }
+  stale = true;
+  if (G.state === 'map') drawBigMap();
+}
+// upright phones: widen the view, or only a narrow strip of road shows
+function fovFor(base) {
+  if (camera.aspect >= 1) return base;
+  return clamp((Math.atan(Math.tan(0.41) / camera.aspect) * 360) / Math.PI, base, 84);
 }
 addEventListener('resize', resize);
 addEventListener('orientationchange', () => setTimeout(resize, 60));
@@ -154,6 +178,8 @@ const G = {
   lastCity: null,
   titleT: 0,
   fovK: 0,
+  camPull: 1,
+  blurredAt: -1e9,
 };
 resize();
 let save = null;
@@ -176,13 +202,8 @@ function newSave() {
   };
 }
 function loadSave() {
-  try {
-    const s = JSON.parse(localStorage.getItem(SAVE_KEY));
-    if (s && s.v === 1) return s;
-  } catch {
-    /* no save or unreadable save: start fresh */
-  }
-  return null;
+  const s = store.json(SAVE_KEY, null);
+  return s && s.v === 1 ? s : null;
 }
 function writeSave() {
   if (!save || !truck || G.state === 'title' || G.state === 'loading') return;
@@ -191,7 +212,8 @@ function writeSave() {
   save.engine = truck.engineIdx;
   save.paint = truck.paint;
   save.pos = { x: truck.x, z: truck.z, h: truck.heading, th: truck.trailer ? truck.trailer.heading : null };
-  localStorage.setItem(SAVE_KEY, JSON.stringify(save));
+  save.lights = truck.lights;
+  store.set(SAVE_KEY, JSON.stringify(save));
 }
 
 // ---------- boot: build the world ----------
@@ -238,7 +260,12 @@ async function boot() {
   truck = new Truck(scene, {});
   initFx(scene);
   scene.add(new THREE.AmbientLight('#ffffff', 0.08));
+  await step('Checking the mirrors…', 96);
+  warmUp();
+  $('hud').classList.remove('hidden'); // the browser's first drawing of the dashboard is slow as well
   await step('Ready', 100);
+  await step('Ready', 100);
+  $('hud').classList.add('hidden');
   if (DEV)
     window.H = {
       G,
@@ -259,14 +286,78 @@ async function boot() {
   requestAnimationFrame(loop);
 }
 
+// Draw everything once behind the loading screen: the whole countryside, and one of every trailer, car and marker.
+// Otherwise the graphics card gets each piece the moment it first comes into view, and the drive stutters.
+function warmUp() {
+  placeAtYard(net.nodes[3].yard);
+  makeMarker({ to: 3, bay: 0 });
+  traffic.update(0.5, truck);
+  traffic.draw(1);
+  for (const trailer in TRAILERS) {
+    truck.attachTrailer({ trailer, weight: 10, color: '#c0392b', cargoName: 'Freight', fromCompany: 'Haulway' });
+    truck.render(0, 1);
+    sky.update(9.5 * 60, tmpV.set(truck.x, truck.y, truck.z), Number(settings.draw));
+    camera.position.set(truck.x + 14, truck.y + 7, truck.z + 14);
+    camera.lookAt(truck.x, truck.y + 2, truck.z);
+    renderer.render(scene, camera);
+  }
+  truck.setCabView(true);
+  const culled = [];
+  scene.traverse((o) => {
+    if (o.frustumCulled) culled.push(o);
+    o.frustumCulled = false;
+  });
+  renderer.render(scene, camera);
+  for (const o of culled) o.frustumCulled = true;
+  truck.setCabView(false);
+}
+
 // ---------- screens ----------
 function show(id) {
   for (const s of document.querySelectorAll('.screen')) s.classList.add('hidden');
-  if (id) $(id).classList.remove('hidden');
+  document.body.classList.toggle('menu', !!id);
+  $('toasts').replaceChildren(); // what was said on the road is old news in a menu, and the other way round
+  if (id) {
+    $(id).classList.remove('hidden');
+    focusMain($(id));
+  } else document.activeElement?.blur?.();
+}
+const openScreen = () => document.querySelector('.screen:not(.hidden)');
+// back to the wheel from any menu
+function drive() {
+  show(null);
+  G.state = 'drive';
+  input.clearActions();
+}
+// a button that costs something asks once more, on itself. (confirm() does nothing inside the arcade's player.)
+function askTwice(btn, question, fn) {
+  const label = btn.querySelector('.d-name') || btn;
+  let timer = 0,
+    was = '';
+  const reset = () => {
+    clearTimeout(timer);
+    timer = 0;
+    label.textContent = was;
+    btn.classList.remove('sure');
+  };
+  btn.onclick = () => {
+    if (timer) {
+      reset();
+      fn();
+      return;
+    }
+    const q = question();
+    if (!q) return fn();
+    was = label.textContent;
+    label.textContent = q;
+    btn.classList.add('sure');
+    timer = setTimeout(reset, 3500);
+  };
 }
 let backTo = null;
 function showTitle() {
   save = null;
+  clearMarker();
   G.state = 'title';
   show('title');
   $('hud').classList.add('hidden');
@@ -279,16 +370,20 @@ function showTitle() {
   const home = net.nodes[3].yard;
   placeAtYard(home);
   traffic.clear();
+  traffic.draw(0);
 }
 $('continueBtn').onclick = () => {
   unlockAudio();
   startGame(loadSave());
 };
-$('newBtn').onclick = () => {
-  unlockAudio();
-  if (loadSave() && !confirm('Start a new career? Your saved progress will be lost.')) return;
-  startGame(newSave());
-};
+askTwice(
+  $('newBtn'),
+  () => loadSave() && 'Erase your career? Press again',
+  () => {
+    unlockAudio();
+    startGame(newSave());
+  },
+);
 $('helpBtn').onclick = () => {
   backTo = 'title';
   show('help');
@@ -297,8 +392,8 @@ $('settingsBtn').onclick = () => {
   backTo = 'title';
   openSettings();
 };
-for (const b of document.querySelectorAll('.back'))
-  b.onclick = () => (backTo === 'pause' ? show('pause') : show(backTo || 'title'));
+const goBack = () => show(backTo || 'title');
+for (const b of document.querySelectorAll('.back')) b.onclick = goBack;
 
 function openSettings() {
   $('setQuality').value = settings.quality;
@@ -315,6 +410,7 @@ $('setQuality').onchange = (e) => {
 $('setDraw').onchange = (e) => {
   settings.draw = e.target.value;
   saveSettings();
+  stale = true;
 };
 $('setTraffic').onchange = (e) => {
   settings.traffic = e.target.value;
@@ -333,6 +429,9 @@ function startGame(s) {
   truck.setPaint(s.paint);
   truck.fuel = s.fuel;
   truck.damage = s.damage;
+  truck.lights = !!s.lights;
+  truck.indicator = 0;
+  truck.hazard = false;
   truck.detachTrailer();
   clearMarker();
   if (s.job) truck.attachTrailer(s.job);
@@ -352,7 +451,7 @@ function startGame(s) {
   traffic.clear();
   G.camYaw = truck.heading;
   truck.setCabView(G.camMode === 1);
-  G.state = 'drive';
+  G.camPull = 1;
   G.navTimer = 0;
   G.offers = null;
   G.offersKey = '';
@@ -362,7 +461,7 @@ function startGame(s) {
   G.dustAcc = 0;
   G.lastEdge = null;
   for (const cam of scen.cameras) cam.cool = 0;
-  show(null);
+  drive();
   moneySnap(s.money);
   $('hud').classList.remove('hidden');
   $('touch').classList.toggle('hidden', !mobile);
@@ -370,7 +469,7 @@ function startGame(s) {
   G.fps.n = G.fps.t = G.fps.slow = 0;
   syncMiniSize();
   if (!s.job && s.stats.deliveries === 0) {
-    toast('Welcome! Stop in the yard and press F to pick your first job.', 'good', 7000);
+    toast(`Welcome! Stop in the yard and ${mobile ? 'tap Open' : 'press F'} to pick your first job.`, 'good', 7000);
   }
 }
 
@@ -393,9 +492,13 @@ function toast(text, kind = '', ms = 3500) {
     setTimeout(() => el.remove(), 220);
   }, ms);
 }
+let fading = false;
 function fadeDo(fn) {
+  if (fading) return;
+  fading = true;
   $('fade').classList.add('on');
   setTimeout(() => {
+    fading = false;
     fn();
     setTimeout(() => $('fade').classList.remove('on'), 120);
   }, 380);
@@ -448,6 +551,10 @@ function makeMarker(job) {
 function clearMarker() {
   if (!G.marker) return;
   scene.remove(G.marker.group);
+  for (const m of G.marker.group.children) {
+    m.geometry.dispose();
+    m.material.dispose();
+  }
   G.marker = null;
 }
 
@@ -483,8 +590,7 @@ for (const b of document.querySelectorAll('.tabs button'))
   };
 $('yardClose').onclick = closeYard;
 function closeYard() {
-  show(null);
-  G.state = 'drive';
+  drive();
   writeSave();
 }
 
@@ -499,7 +605,9 @@ function tagHtml(o) {
   if (o.heavy) t.push('<span class="tagc warn">Heavy</span>');
   return t.join('');
 }
+const poor = (price) => (save.money < price ? ' poor' : '');
 function renderYard(tab) {
+  const hadFocus = $('yard').contains(document.activeElement);
   for (const b of document.querySelectorAll('.tabs button')) b.classList.toggle('on', b.dataset.tab === tab);
   for (const id of ['jobs', 'services', 'garage']) $('tab-' + id).classList.toggle('hidden', id !== tab);
   $('yardMoney').textContent = fmtMoney(save.money);
@@ -513,15 +621,21 @@ function renderYard(tab) {
         <div class="j-meta">${j.toCompany} · Bay ${j.bay + 1} · due ${dayClock(j.deadline)}</div><div class="tags">${tagHtml(j)}</div></div>
         <div><div class="j-pay">${fmtMoney(j.pay)}</div><button class="small" id="cancelJob">Abandon (−${fmtMoney(abandonCost())})</button></div></div>
         <p class="muted">Deliver this load before taking another.</p>`;
-      $('cancelJob').onclick = () => {
-        abandonJob();
-        renderYard('jobs');
-      };
+      askTwice(
+        $('cancelJob'),
+        () => 'Press again to abandon',
+        () => {
+          abandonJob();
+          renderYard('jobs');
+        },
+      );
       return;
     }
     el.innerHTML = '';
-    for (const o of offersFor(city.id)) {
-      const locked = o.level > level;
+    const isLocked = (o) => o.level > level;
+    // the jobs you can take come first
+    for (const o of [...offersFor(city.id)].sort((a, b) => isLocked(a) - isLocked(b))) {
+      const locked = isLocked(o);
       const d = document.createElement('div');
       d.className = 'job' + (locked ? ' locked' : '');
       const dest = net.nodes[o.to];
@@ -545,10 +659,10 @@ function renderYard(tab) {
     el.innerHTML = `
       <div class="svc"><div><b>Diesel</b> <span class="muted">€${FUEL_PRICE.toFixed(2)} per litre</span>
         <div class="muted">${Math.round(truck.fuel)} / ${TANK} L</div><div class="bar"><i style="width:${(truck.fuel / TANK) * 100}%"></i></div></div>
-        <button class="small" id="doFuel" ${liters < 1 ? 'disabled' : ''}>${fuelLabel}</button></div>
+        <button class="small${poor(2)}" id="doFuel" ${liters < 1 ? 'disabled' : ''}>${fuelLabel}</button></div>
       <div class="svc"><div><b>Workshop</b><div class="muted">Truck wear ${Math.round(truck.damage * 100)}%${truck.damage > 0.5 ? ' (engine power reduced)' : ''}</div>
         <div class="bar dmg"><i style="width:${truck.damage * 100}%"></i></div></div>
-        <button class="small" id="doRepair" ${rep < 1 ? 'disabled' : ''}>Repair · ${fmtMoney(rep)}</button></div>
+        <button class="small${poor(rep)}" id="doRepair" ${rep < 1 ? 'disabled' : ''}>Repair · ${fmtMoney(rep)}</button></div>
       <div class="svc"><div><b>Career</b><div class="muted">${save.stats.deliveries} deliveries · ${fmtDist(save.stats.km * 1000)} driven · ${fmtMoney(save.stats.earned)} earned · ${fmtMoney(save.stats.fines)} in fines</div></div></div>`;
     $('doFuel').onclick = () => {
       const afford = Math.min(liters, Math.floor(save.money / FUEL_PRICE));
@@ -579,7 +693,7 @@ function renderYard(tab) {
           ? '<span class="tagc">Fitted</span>'
           : owned
             ? '<button class="small">Fit</button>'
-            : `<button class="small">Buy · ${fmtMoney(e.price)}</button>`);
+            : `<button class="small${poor(e.price)}">Buy · ${fmtMoney(e.price)}</button>`);
       const b = d.querySelector('button');
       if (b)
         b.onclick = () => {
@@ -603,6 +717,8 @@ function renderYard(tab) {
     for (const c of PAINTS) {
       const b = document.createElement('button');
       b.style.background = c;
+      b.setAttribute('aria-label', 'Paint ' + c);
+      b.className = poor(PAINT_PRICE);
       b.classList.toggle('on', c === truck.paint);
       b.onclick = () => {
         if (c === truck.paint) return;
@@ -617,6 +733,8 @@ function renderYard(tab) {
     }
     el.appendChild(p);
   }
+  // rebuilding the list drops the focus: put it back for keyboard and controller players
+  if (hadFocus && !$('yard').contains(document.activeElement)) focusMain($('tab-' + tab));
 }
 function dayClock(min) {
   return `day ${Math.floor(min / 1440) + 1}, ${fmtClock(min)}`;
@@ -626,8 +744,7 @@ function acceptJob(o) {
   if (save.job) return;
   const job = { ...o, accepted: save.time, deadline: save.time + o.minutes, cargoDamage: 0 };
   save.job = job;
-  show(null);
-  G.state = 'drive';
+  drive();
   fadeDo(() => {
     truck.attachTrailer(job);
     placeAtYard(net.nodes[o.from].yard);
@@ -670,7 +787,7 @@ function trailerInBay(yard, job) {
         z = kz + fz * a + rz * s;
       const lx = (x - yard.cx) * yard.vx + (z - yard.cz) * yard.vz,
         lz = (x - yard.cx) * yard.ux + (z - yard.cz) * yard.uz;
-      if (Math.abs(lx - bay.lx) > bay.w / 2 + 0.45 || Math.abs(lz - bay.lz) > bay.l / 2 + 1.0) return false;
+      if (Math.abs(lx - bay.lx) > bay.w / 2 + 0.45 || Math.abs(lz - bay.lz) > bay.l / 2 + 1.5) return false; // (1.4 m past the line is where the dock stops the trailer)
     }
   return true;
 }
@@ -700,10 +817,14 @@ function deliver(perfect) {
 // the delivery note: pay lines appear one by one, the total counts up, then the stamp comes down
 let wbTimers = [],
   wbCancel = null;
-function showWaybill(job, res, before, after) {
+function stopWaybill() {
   for (const t of wbTimers) clearTimeout(t);
   wbTimers = [];
   if (wbCancel) wbCancel();
+  wbCancel = null;
+}
+function showWaybill(job, res, before, after) {
+  stopWaybill();
   const later = (ms, fn) => wbTimers.push(setTimeout(fn, motionReduced() ? 0 : ms));
   const xpFrac = (xp, l) => (xp - xpForLevel(l)) / (xpForLevel(l + 1) - xpForLevel(l));
   $('resNo').textContent = 'No. ' + String(save.stats.deliveries).padStart(4, '0');
@@ -754,24 +875,24 @@ addEventListener('pointerdown', (e) => {
   const b = e.target.closest && e.target.closest('.screen button');
   if (b && !b.disabled && !b.closest('.tabs')) sfx('click');
 });
-$('resOk').onclick = () => {
-  show(null);
-  G.state = 'drive';
-};
+function closeResult() {
+  stopWaybill();
+  drive();
+}
+$('resOk').onclick = closeResult;
 
 // ---------- pause / map ----------
 function pause() {
   G.state = 'pause';
+  input.release();
+  writeSave();
   $('pAbandon').classList.toggle('hidden', !save.job);
   $('pAbandon').textContent = `Abandon job (−${fmtMoney(abandonCost())})`;
   $('pSound').textContent = 'Sound: ' + (isMuted() ? 'off' : 'on');
   show('pause');
 }
 $('pauseBtn').onclick = pause;
-$('resumeBtn').onclick = () => {
-  show(null);
-  G.state = 'drive';
-};
+$('resumeBtn').onclick = drive;
 $('pHelp').onclick = () => {
   backTo = 'pause';
   show('help');
@@ -784,20 +905,26 @@ $('pSound').onclick = () => {
   setMuted(!isMuted());
   $('pSound').textContent = 'Sound: ' + (isMuted() ? 'off' : 'on');
 };
-$('pAbandon').onclick = () => {
-  abandonJob();
-  show(null);
-  G.state = 'drive';
-};
+askTwice(
+  $('pAbandon'),
+  () => `Abandon for ${fmtMoney(abandonCost())}? Press again`,
+  () => {
+    drive();
+    abandonJob();
+  },
+);
 $('pTitle').onclick = () => {
   writeSave();
   showTitle();
 };
-$('pReset').onclick = () => {
-  show(null);
-  G.state = 'drive';
-  fadeDo(() => towToRoad());
-};
+askTwice(
+  $('pReset'),
+  () => `Tow for ${fmtMoney(TOW_PRICE)}? Press again`,
+  () => {
+    drive();
+    fadeDo(towToRoad);
+  },
+);
 function towToRoad() {
   const r = net.nearestRoad(truck.x, truck.z, 3000);
   if (!r) return;
@@ -837,60 +964,87 @@ function roadside() {
   });
 }
 
+const mapFit = () => {
+  const { w, h } = viewSize();
+  return Math.min(w, h) / 5900;
+};
 function openMap() {
   G.state = 'map';
+  input.release();
   show('mapScreen');
-  const c = $('bigmap');
-  const { w, h } = viewSize();
-  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-  c.width = Math.round(w * dpr);
-  c.height = Math.round(h * dpr);
-  G.mapView.x = -100;
-  G.mapView.z = 0;
-  G.mapView.scale = Math.min(c.width, c.height) / 5900;
+  // start on the truck, zoomed in enough to read the next few towns
+  Object.assign(G.mapView, { x: truck.x, z: truck.z, scale: Math.max(mapFit(), 0.17) });
   drawBigMap();
 }
 function drawBigMap() {
   const c = $('bigmap'),
     ctx = c.getContext('2d');
-  mapView.drawFull(ctx, c.width, c.height, G.mapView, truck, G.route, G.dest);
+  const { w, h } = viewSize();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+  }
+  G.mapView.x = clamp(G.mapView.x, -PLAY_HALF, PLAY_HALF);
+  G.mapView.z = clamp(G.mapView.z, -PLAY_HALF, PLAY_HALF);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  mapView.drawFull(ctx, w, h, G.mapView, truck, G.route, G.dest);
   const j = save.job;
-  $('mapInfo').innerHTML = j
+  const info = j
     ? `<b>${j.cargoName}</b> (${j.weight} t)<br>${net.nodes[j.from].name} → <b>${net.nodes[j.to].name}</b><br><span class="muted">${j.toCompany}<br>Due ${dayClock(j.deadline)}</span>`
     : 'No job. Freight yards are in every town (company names in orange).';
+  if (info !== hudCache.mapInfo) $('mapInfo').innerHTML = hudCache.mapInfo = info;
+}
+let mapDraw = 0; // at most one redraw per frame, however many fingers move
+function moveMap(dx, dy, zoom = 1, cx = 0, cy = 0) {
+  const v = G.mapView;
+  const next = clamp(v.scale * zoom, mapFit() * 0.8, 1.2);
+  // keep the point under the fingers (cx, cy from the middle of the screen) where it is
+  v.x += cx / v.scale - cx / next - dx / next;
+  v.z += cy / v.scale - cy / next - dy / next;
+  v.scale = next;
+  mapDraw ||= requestAnimationFrame(() => {
+    mapDraw = 0;
+    if (G.state === 'map') drawBigMap();
+  });
 }
 {
   const c = $('bigmap');
-  let drag = null;
+  const fingers = new Map();
+  const spread = () => {
+    const [a, b] = [...fingers.values()];
+    const { w, h } = viewSize();
+    const at = b || a;
+    return { x: (a.x + at.x) / 2 - w / 2, y: (a.y + at.y) / 2 - h / 2, d: Math.hypot(a.x - at.x, a.y - at.y) };
+  };
   c.addEventListener('pointerdown', (e) => {
-    drag = { x: e.clientX, y: e.clientY };
+    if (fingers.size < 2) fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     c.setPointerCapture(e.pointerId);
   });
   c.addEventListener('pointermove', (e) => {
-    if (!drag) return;
-    const k = Math.min(window.devicePixelRatio || 1, 2.5) / G.mapView.scale;
-    G.mapView.x -= (e.clientX - drag.x) * k;
-    G.mapView.z -= (e.clientY - drag.y) * k;
-    drag = { x: e.clientX, y: e.clientY };
-    drawBigMap();
+    if (!fingers.has(e.pointerId)) return;
+    const was = spread();
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const now = spread();
+    moveMap(now.x - was.x, now.y - was.y, was.d > 10 ? now.d / was.d : 1, now.x, now.y);
   });
-  c.addEventListener('pointerup', () => {
-    drag = null;
-  });
+  for (const type of ['pointerup', 'pointercancel'])
+    c.addEventListener(type, (e) => {
+      fingers.delete(e.pointerId);
+    });
   c.addEventListener(
     'wheel',
     (e) => {
-      G.mapView.scale = clamp(G.mapView.scale * (e.deltaY > 0 ? 0.85 : 1.18), 0.05, 1.5);
-      drawBigMap();
+      const { w, h } = viewSize();
+      moveMap(0, 0, Math.exp(-clamp(e.deltaY, -120, 120) * 0.0016), e.clientX - w / 2, e.clientY - h / 2);
       e.preventDefault();
     },
     { passive: false },
   );
 }
-$('mapClose').onclick = () => {
-  show(null);
-  G.state = 'drive';
-};
+$('mapIn').onclick = () => moveMap(0, 0, 1.4);
+$('mapOut').onclick = () => moveMap(0, 0, 1 / 1.4);
+$('mapClose').onclick = drive;
 
 // ---------- navigation ----------
 function nearestYard() {
@@ -954,7 +1108,9 @@ function navInstruction() {
     if (st.node === dest)
       return {
         dist: 0,
-        text: save.job ? `Back into green Bay ${save.job.bay + 1}` : 'Stop and press F for the freight market',
+        text: save.job
+          ? `Back into green Bay ${save.job.bay + 1}`
+          : `Stop and ${mobile ? 'tap Open' : 'press F'} for the freight market`,
         turn: null,
         arrive: true,
       };
@@ -1011,7 +1167,11 @@ function context() {
   const slow = Math.abs(truck.v) < 0.8;
   const yard = net.yardAt(truck.x, truck.z, -1);
   if (truck.fuel <= 0 && !yard)
-    return { text: `Out of fuel: call roadside assistance (${fmtMoney(ROADSIDE_PRICE)})`, act: roadside };
+    return {
+      text: `Out of fuel: call roadside assistance (${fmtMoney(ROADSIDE_PRICE)})`,
+      act: roadside,
+      short: 'Call',
+    };
   if (!yard) return null;
   const job = save.job;
   if (job && yard.city === job.to) {
@@ -1024,11 +1184,12 @@ function context() {
         ? `Deliver in Bay ${job.bay + 1}: perfect parking, +10% bonus!`
         : `Deliver here, or back into Bay ${job.bay + 1} for +10%`,
       act: () => deliver(perfect),
+      short: 'Drop',
       perfect,
     };
   }
   if (!slow) return { text: 'Stop to open the yard menu', act: null };
-  return { text: `${net.nodes[yard.city].company}: jobs, fuel and garage`, act: () => openYard(yard) };
+  return { text: `${net.nodes[yard.city].company}: jobs, fuel and garage`, act: () => openYard(yard), short: 'Open' };
 }
 
 // ---------- the loop ----------
@@ -1062,16 +1223,28 @@ const setCls = (id, c, on) => {
 function loop(now) {
   requestAnimationFrame(loop);
   const raw = (now - last) / 1000;
+  if (held) {
+    last = now;
+    if (stale) render();
+    return;
+  }
+  watchFps(raw);
   // up to 0.1 s per frame keeps real time down to 10 fps; longer gaps (a background tab) are skipped
   const dt = Math.min(0.1, raw);
   last = now;
+  input.enabled = G.state === 'drive';
   input.update(dt);
+  handleActions();
   const driving = G.state === 'drive';
-  input.enabled = driving;
+  quietAudio(dt, driving);
+  // nothing moves while paused or behind the map: the last picture stays up
+  if (G.state === 'pause' || G.state === 'map') {
+    if (stale && G.state === 'pause') render();
+    return;
+  }
 
   if (G.state === 'title') titleCamera(dt);
-  if (driving || G.state === 'map' || G.state === 'pause' || G.state === 'yard' || G.state === 'result') {
-    handleActions();
+  else {
     if (driving) simulate(dt);
     driveCamera(dt);
     applyShake(camera, dt);
@@ -1108,51 +1281,56 @@ function loop(now) {
     traffic.draw(nightK);
     updateHud(dt);
   }
+  render();
+}
+
+// the engine follows the truck while driving, idles in the yard, and is off behind the pause menu and the map
+function quietAudio(dt, driving) {
   updateAudio(dt, {
-    running: G.state !== 'loading' && truck.fuel > 0,
-    rpm: truck.rpm,
-    throttle: G.state === 'drive' ? truck.throttle : 0,
-    speed: Math.abs(truck.v),
+    running: G.state !== 'pause' && G.state !== 'map' && truck.fuel > 0,
+    rpm: driving ? truck.rpm : 600,
+    throttle: driving ? truck.throttle : 0,
+    speed: driving ? Math.abs(truck.v) : 0,
     offroad: truck.offroad,
-    scrape: truck.scrape,
+    scrape: driving ? truck.scrape : 0,
     horn: driving && input.horn,
-    reversing: truck.gear < 0 && G.state === 'drive',
+    reversing: driving && truck.gear < 0,
     jake: driving && truck.jakeActive,
     inCab: G.camMode === 1,
   });
-  render();
-  watchFps(raw);
+}
+
+// keys and controller buttons while a menu is open
+function menuActions() {
+  const screen = openScreen();
+  const back = input.take('back') || input.take('pause');
+  if (G.state === 'map') {
+    for (const [dir, dx, dy] of [
+      ['up', 0, 90],
+      ['down', 0, -90],
+      ['left', 90, 0],
+      ['right', -90, 0],
+    ])
+      if (input.take(dir)) moveMap(dx, dy);
+    if (input.take('cruiseUp')) moveMap(0, 0, 1.4);
+    if (input.take('cruiseDown')) moveMap(0, 0, 1 / 1.4);
+    if (back || input.take('map') || input.take('ok')) drive();
+  } else if (screen) {
+    if (input.usingPad !== false) document.body.classList.remove('mouse');
+    for (const dir of ['up', 'down', 'left', 'right']) if (input.take(dir)) moveFocus(screen, dir);
+    if (back) {
+      if (screen.id === 'help' || screen.id === 'settings') goBack();
+      else if (G.state === 'pause') drive();
+      else if (G.state === 'yard') closeYard();
+      else if (G.state === 'result') closeResult();
+    } else if (input.take('ok')) pressFocused(screen);
+    else if (G.state === 'result' && input.take('interact')) closeResult();
+  }
+  input.clearActions();
 }
 
 function handleActions() {
-  if (G.state === 'map') {
-    if (input.take('map') || input.take('pause')) {
-      show(null);
-      G.state = 'drive';
-    }
-    return;
-  }
-  if (G.state === 'pause') {
-    if (input.take('pause')) {
-      show(null);
-      G.state = 'drive';
-    }
-    input.clearActions();
-    return;
-  }
-  if (G.state === 'yard') {
-    if (input.take('pause')) closeYard();
-    input.clearActions();
-    return;
-  }
-  if (G.state === 'result') {
-    if (input.take('interact') || input.take('pause')) {
-      show(null);
-      G.state = 'drive';
-    }
-    input.clearActions();
-    return;
-  }
+  if (G.state !== 'drive') return menuActions();
   if (input.take('pause')) return pause();
   if (input.take('map')) return openMap();
   if (input.take('camera')) setCam((G.camMode + 1) % 3);
@@ -1175,6 +1353,7 @@ function handleActions() {
     truck.hazard = !truck.hazard;
     truck.indicator = 0;
   }
+  if (input.take('cruisePad')) input.actions.add(truck.cruise > 0 ? 'cruiseUp' : 'cruise');
   if (input.take('cruise')) {
     if (truck.cruise > 0) {
       truck.cruise = 0;
@@ -1235,7 +1414,8 @@ function simulate(dt) {
       const imp = ev.impact || 4;
       sfx('crash', imp);
       impactFx(imp);
-      fine(300, 'Collision with a vehicle');
+      if (ev.fault) fine(300, 'Collision with a vehicle');
+      else toast('A car ran into you: no fine', '', 3500);
     }
   }
   truck.events.length = 0;
@@ -1259,7 +1439,8 @@ function simulate(dt) {
   // speed cameras
   for (const cam of scen.cameras) {
     const d = Math.hypot(cam.x - truck.x, cam.z - truck.z);
-    if (d < 18 && !(cam.cool > save.time)) {
+    const facing = truck.fwdX * cam.tx + truck.fwdZ * cam.tz > 0.4; // it only sees traffic heading for the town
+    if (d < 18 && facing && !(cam.cool > save.time)) {
       cam.cool = save.time + 40;
       const over = truck.speedKmh - cam.limit;
       if (over > 5) {
@@ -1278,13 +1459,20 @@ function simulate(dt) {
   const day = Math.floor(save.time / 1440);
   if (sky.night > 0.6 && !truck.lights && G.warnedLights !== day) {
     G.warnedLights = day;
-    toast('It is getting dark: press L for headlights');
+    toast(`It is getting dark: ${mobile ? 'tap 💡' : 'press L'} for headlights`);
   }
   // city welcome
   const ring = truck.surface && truck.surface.kind === 'ring' ? truck.surface.node : null;
   if (ring && ring.city && G.lastCity !== ring.id) {
     G.lastCity = ring.id;
     toast(`Welcome to ${ring.name}`);
+  }
+
+  // indicators switch themselves off after the turn
+  if (truck.indicator && truck.steer * truck.indicator > 0.16) G.turned = true;
+  else if (G.turned && Math.abs(truck.steer) < 0.04) {
+    G.turned = false;
+    truck.indicator = 0;
   }
 
   // nav
@@ -1329,14 +1517,17 @@ function fine(amount, why) {
 // ---------- cameras ----------
 function titleCamera(dt) {
   G.titleT += dt * 0.05;
-  const home = net.nodes[3];
   const r = 70;
   const x = truck.x + Math.cos(G.titleT) * r,
     z = truck.z + Math.sin(G.titleT) * r;
-  camera.position.set(x, terrain.height(x, z) + 22, z);
+  // rise over any building in the way
+  G.titleUp = lerp(G.titleUp ?? 0, world.colliders.overlaps(x, z, 14, 'building') ? 30 : 0, 1 - Math.exp(-dt * 0.9));
+  camera.position.set(x, terrain.height(x, z) + 22 + G.titleUp, z);
+  camera.fov = fovFor(60);
+  camera.near = 0.3;
+  camera.updateProjectionMatrix();
   camera.lookAt(truck.x, truck.y + 3, truck.z);
   truck.update(1 / 60, { steer: 0, throttle: 0, brake: 0, handbrake: true }, world);
-  void home;
 }
 
 function driveCamera(dt) {
@@ -1353,7 +1544,7 @@ function driveCamera(dt) {
     tmpE.set(G.cabPitch, Math.PI + G.cabYaw - (t.v >= -0.2 ? t.steer * 0.25 : 0), 0, 'YXZ');
     tmpQ.setFromEuler(tmpE);
     camera.quaternion.copy(root.quaternion).multiply(tmpQ);
-    camera.fov = 72 + G.fovK * 5;
+    camera.fov = fovFor(72) + G.fovK * 5;
     camera.near = 0.05;
   } else {
     if (look.x || look.y) G.lookIdle = 0;
@@ -1375,23 +1566,26 @@ function driveCamera(dt) {
     let cx = px - Math.sin(yaw) * Math.cos(pitch) * dist,
       cz = pz - Math.cos(yaw) * Math.cos(pitch) * dist;
     let cy = py + Math.sin(pitch) * dist;
-    // pull the camera in if it would sit inside a building or wall
-    for (let k = 0; k < 8 && world.colliders.overlaps(cx, cz, 0.6) && cy < py + 14; k++) {
-      const f = 0.85;
-      cx = px + (cx - px) * f;
-      cz = pz + (cz - pz) * f;
-      cy = py + (cy - py) * f;
-    }
+    // pull the camera in if it would sit inside a building: quickly in, gently back out
+    let pull = 1;
+    if (cy < py + 14)
+      while (pull > 0.3 && world.colliders.overlaps(px + (cx - px) * pull, pz + (cz - pz) * pull, 0.8, 'building'))
+        pull -= 0.05;
+    G.camPull += (pull - G.camPull) * (1 - Math.exp(-dt * (pull < G.camPull ? 9 : 2)));
+    cx = px + (cx - px) * G.camPull;
+    cz = pz + (cz - pz) * G.camPull;
+    cy = py + (cy - py) * G.camPull;
     cy = Math.max(cy, terrain.height(cx, cz) + 1.5);
     camera.position.set(cx, cy, cz);
     camera.lookAt(px + t.fwdX * 4, py, pz + t.fwdZ * 4);
-    camera.fov = 60 + G.fovK * 9;
+    camera.fov = fovFor(60) + G.fovK * 9;
     camera.near = 0.3;
   }
   camera.updateProjectionMatrix();
 }
 
 function render() {
+  stale = false;
   const { w: vw, h: vh } = viewSize();
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, vw, vh);
@@ -1400,7 +1594,7 @@ function render() {
   const showRear = G.state === 'drive' && truck.gear < 0;
   if (rc.classList.contains('hidden') === showRear) rc.classList.toggle('hidden', !showRear);
   if (showRear) {
-    const r = rc.getBoundingClientRect();
+    const r = (rearBox ||= rc.getBoundingClientRect());
     const rx = clamp(r.left, 0, vw - 1);
     const ry = clamp(vh - r.bottom, 0, vh - 1);
     const rw = clamp(r.width, 1, vw - rx);
@@ -1418,7 +1612,9 @@ function render() {
     renderer.setScissorTest(true);
     renderer.setScissor(rx, ry, rw, rh);
     renderer.setViewport(rx, ry, rw, rh);
+    renderer.shadowMap.autoUpdate = false; // the shadows from the main view will do
     renderer.render(scene, rearCam);
+    renderer.shadowMap.autoUpdate = true;
     renderer.setScissorTest(false);
     renderer.setViewport(0, 0, vw, vh);
   }
@@ -1441,8 +1637,8 @@ function watchFps(dt) {
   if (G.fps.t < 4) return;
   const rate = G.fps.n / G.fps.t;
   G.fps.n = G.fps.t = 0;
-  // only step down after sustained real slowness (<35 fps on mobile, <42 fps on desktop)
-  const floorFps = mobile ? 35 : 42;
+  // only step down after sustained real slowness (on phones below 27: iPhones in low power mode are capped at 30)
+  const floorFps = mobile ? 27 : 42;
   G.fps.slow = rate < floorFps ? (G.fps.slow || 0) + 1 : 0;
   if (G.fps.slow >= 2) {
     G.fps.slow = 0;
@@ -1476,7 +1672,7 @@ function updateHud(dt) {
   speedVignette(G.fovK);
   setW('rpmBar', (t.rpm - 500) / 1700);
   setText('rpmNo', Math.round(t.rpm / 10) * 10 + ' rpm');
-  const blink = Math.floor(performance.now() / 385) % 2 === 0;
+  const blink = t.blink;
   setCls('indL', 'on', blink && (t.indicator < 0 || t.hazard));
   setCls('indR', 'on', blink && (t.indicator > 0 || t.hazard));
   if ((t.indicator || t.hazard) && blink !== G.lastBlink && G.state === 'drive') sfx(blink ? 'tick' : 'tock');
@@ -1564,6 +1760,7 @@ function updateHud(dt) {
   setCls('tAct', 'hidden', !(showPrompt && c.act) || !mobile);
   if (showPrompt) {
     setText('promptText', c.text);
+    if (c.short) setText('tAct', c.short);
     setCls('prompt', 'perfect', c.perfect);
     setCls('promptKey', 'hidden', !c.act);
   }
@@ -1571,9 +1768,7 @@ function updateHud(dt) {
   if (miniTimer <= 0) {
     miniTimer = 1 / 30;
     const mc = $('mini');
-    const r = mc.getBoundingClientRect();
-    const cssW = Math.round(r.width) || (mobile ? 120 : 220);
-    const cssH = Math.round(r.height) || cssW;
+    const { w: cssW, h: cssH } = mini;
     const dpr = mc.width / cssW || 1;
     const ctx = mc.getContext('2d');
     ctx.save();
@@ -1587,12 +1782,28 @@ function routeRemaining() {
 }
 
 // ---------- go ----------
-addEventListener('visibilitychange', () => {
-  if (document.hidden) writeSave();
+function pauseIfDriving() {
+  if (G.state !== 'drive') return;
+  G.blurredAt = performance.now();
+  pause();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    pauseIfDriving();
+    writeSave();
+    holdAudio(true);
+  } else {
+    stale = true;
+    if (!held) holdAudio(false);
+  }
 });
-addEventListener('beforeunload', writeSave);
-addEventListener('pointerdown', unlockAudio, { once: true });
-addEventListener('keydown', unlockAudio, { once: true });
+addEventListener('blur', pauseIfDriving);
+addEventListener('gamepaddisconnected', () => input.usingPad !== false && pauseIfDriving());
+for (const type of ['beforeunload', 'pagehide']) addEventListener(type, writeSave);
+// the focus outline is only for people who move through menus with keys or a controller
+addEventListener('pointerdown', () => document.body.classList.add('mouse'), true);
+addEventListener('keydown', () => document.body.classList.remove('mouse'), true);
+for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(type, () => !held && unlockAudio());
 
 function teleport(x, z, h) {
   truck.place(x, z, h);

@@ -20,7 +20,12 @@ const ZEN = new THREE.Color(),
   SUN_C = new THREE.Color(),
   TMP_C = new THREE.Color(),
   WHITE = new THREE.Color('#ffffff'),
-  DIR = new THREE.Vector3();
+  DIR = new THREE.Vector3(),
+  UP = new THREE.Vector3(0, 1, 0),
+  LX = new THREE.Vector3(),
+  LY = new THREE.Vector3(),
+  SNAP = new THREE.Vector3();
+const luma = (c) => c.r * 0.3 + c.g * 0.59 + c.b * 0.11;
 
 export class Sky {
   constructor(scene, renderer, quality) {
@@ -30,6 +35,8 @@ export class Sky {
     if (this.pmrem) this.pmrem.compileEquirectangularShader();
     this.envRT = null;
     this.envHour = -999;
+    this.envLight = 1; // how bright the sky was when the reflections were made
+    this.shadowDir = new THREE.Vector3();
     this.envScene = this.makeEnvScene();
     this.uniforms = {
       zenith: { value: new THREE.Color() },
@@ -141,18 +148,32 @@ export class Sky {
     this.scene.fog.far = fogFar * (1 - this.night * 0.35);
     this.scene.fog.near = this.scene.fog.far * 0.12;
     this.dome.position.copy(focus);
-    this.sun.position.copy(focus).addScaledVector(dir, 300);
-    this.sun.target.position.copy(focus);
+    // Shadows move in steps too small to see (a quarter of a degree, one shadow-map pixel). Moving a little every
+    // frame instead makes their edges crawl.
+    const sd = this.shadowDir;
+    if (sd.angleTo(dir) > 0.0045 || !sd.lengthSq()) sd.copy(dir);
+    LX.crossVectors(UP, sd).normalize();
+    LY.crossVectors(sd, LX);
+    const px = 140 / this.sun.shadow.mapSize.x;
+    SNAP.copy(sd)
+      .multiplyScalar(focus.dot(sd))
+      .addScaledVector(LX, Math.round(focus.dot(LX) / px) * px)
+      .addScaledVector(LY, Math.round(focus.dot(LY) / px) * px);
+    this.sun.position.copy(SNAP).addScaledVector(sd, 300);
+    this.sun.target.position.copy(SNAP);
     // bake a compact procedural environment map when the time of day shifts noticeably
     if (this.pmrem) {
-      let dh = Math.abs(hour - this.envHour);
-      if (this.envHour < 0 || Math.min(dh, 24 - dh) > 1.75) {
+      const dh = Math.abs(hour - this.envHour);
+      const light = luma(zen) + luma(hor) + 0.02;
+      const change = light / this.envLight;
+      if (this.envHour < 0 || Math.min(dh, 24 - dh) > 1.75 || change > 1.6 || change < 0.62) {
         this.envHour = hour;
+        this.envLight = light;
         this.bakeEnv(zen, hor, sunC, dir, this.night);
       }
-      this.scene.environmentIntensity = lerp(0.95, 0.32, this.night);
+      // between bakes the reflections brighten and dim with the sky, so a new bake doesn't show as a jump
+      this.scene.environmentIntensity = (lerp(0.95, 0.32, this.night) * light) / this.envLight;
     }
-    // snap the shadow camera to texels to stop shimmering
     return this.night;
   }
 
