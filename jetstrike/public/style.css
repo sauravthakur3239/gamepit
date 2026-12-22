@@ -70,7 +70,7 @@ body {
   -webkit-text-size-adjust: 100%;
 }
 /* fixed + inset keeps the canvas exactly the visible viewport on phones (100vh includes hidden browser bars) */
-canvas {
+#game {
   display: block;
   position: fixed;
   inset: 0;
@@ -82,7 +82,7 @@ canvas {
   user-select: none;
   -webkit-touch-callout: none;
 }
-body.show-cursor canvas {
+body.show-cursor #game {
   cursor: default;
 }
 .hidden {
@@ -346,12 +346,35 @@ summary small {
   color: var(--dim);
   font-weight: 500;
 }
+.map-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 12px;
+}
+.map-row .hint {
+  margin: 0;
+}
 .map-preview {
-  height: 8px;
-  border-radius: 1px;
-  margin: 10px 0 6px;
+  flex: none;
+  width: 184px;
+  height: 96px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  overflow: hidden;
+}
+.map-preview canvas,
+.vc-map {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 62%;
+}
+@media (max-height: 520px), (max-width: 480px) {
+  .map-preview {
+    width: 134px;
+    height: 70px;
+  }
 }
 button {
   font-family: var(--font-ui);
@@ -708,12 +731,15 @@ button.big.padfocus {
   box-shadow: inset 0 0 0 1px var(--amber);
   background: linear-gradient(180deg, rgba(255, 182, 39, 0.16), rgba(255, 182, 39, 0.05));
 }
-.vc-strip {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 4px;
+.vc-map {
+  height: 78px;
+  margin: -12px -12px 6px;
+  width: calc(100% + 24px);
+  opacity: 0.85;
+}
+.vote-card:hover .vc-map,
+.vote-card.voted .vc-map {
+  opacity: 1;
 }
 .vc-top {
   display: flex;
@@ -774,6 +800,64 @@ button.big.padfocus {
   height: 3px;
   background: linear-gradient(90deg, var(--thrust), var(--amber));
   transition: width 0.3s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+/* landscape phones: the vote stands beside the results table (drawScoreboard in main.js uses the same query) */
+@media (max-height: 520px) and (min-width: 600px) {
+  .vote-bar {
+    left: auto;
+    right: calc(8px + env(safe-area-inset-right, 0px));
+    top: 50%;
+    bottom: auto;
+    transform: translateY(-50%);
+    width: 224px;
+    animation-name: vote-in-side;
+  }
+  .vote-head {
+    font-size: 17px;
+  }
+  .vote-head small {
+    display: none;
+  }
+  .vote-cards {
+    grid-template-columns: 1fr;
+    gap: 7px;
+  }
+  .vote-card {
+    padding: 7px 10px 9px;
+    min-height: 74px;
+    justify-content: flex-end;
+    gap: 0;
+  }
+  .vc-map {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0.55;
+  }
+  .vc-top,
+  .vc-foot {
+    position: relative;
+    text-shadow: 0 1px 3px #000;
+  }
+  .vc-title {
+    font-size: 19px;
+  }
+  .vc-foot {
+    margin-top: 1px;
+    color: #fff;
+  }
+  .vc-key {
+    display: none;
+  }
+}
+@keyframes vote-in-side {
+  from {
+    transform: translate(30px, -50%);
+    opacity: 0;
+  }
 }
 
 /* motion only where it explains something; none at all when the system asks for less */

@@ -996,13 +996,9 @@ export class WorldRenderer {
     // decals
     for (const d of this.decals) {
       if (d.x < x0 - 80 || d.x > x1 + 80 || d.y < y0 - 80 || d.y > y1 + 80) continue;
-      ctx.globalAlpha = Math.min(1, d.life / 4) * (d.type === 'scorch' ? 0.55 : 0.8);
-      if (d.type === 'scorch') {
-        ctx.fillStyle = '#120c08';
-        ctx.beginPath();
-        ctx.ellipse(d.x, d.y, d.r, d.r * 0.55, 0, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
+      ctx.globalAlpha = Math.min(1, d.life / 4) * 0.8;
+      if (d.img) ctx.drawImage(d.img, d.x - d.img.width / 2, d.y - d.img.height / 2);
+      else {
         ctx.fillStyle = '#16110c';
         ctx.fillRect(d.x - 1.5, d.y - 1.5, 3, 3);
       }
@@ -1011,8 +1007,34 @@ export class WorldRenderer {
   }
 
   addDecal(type, x, y, r = 0) {
-    this.decals.push({ type, x, y, r, life: type === 'scorch' ? 25 : 12 });
+    const img = type === 'scorch' ? this.scorchMark(x, y, Math.min(64, r)) : null;
+    if (type === 'scorch' && !img) return;
+    this.decals.push({ type, x, y, img, life: type === 'scorch' ? 25 : 12 });
     if (this.decals.length > 160) this.decals.shift();
+  }
+  // Soot only lands on solid ground: the mark is cut to the tiles around the blast,
+  // and a blast in open air leaves none (it used to hang in the sky as a dark oval).
+  scorchMark(x, y, r) {
+    const { w, h, tiles } = this.map,
+      S = Math.ceil(r * 2),
+      x0 = x - r,
+      y0 = y - r;
+    const c = document.createElement('canvas');
+    c.width = c.height = S;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(r, r, r * 0.15, r, r, r);
+    gr.addColorStop(0, 'rgba(14,9,6,0.85)');
+    gr.addColorStop(0.55, 'rgba(14,9,6,0.55)');
+    gr.addColorStop(1, 'rgba(14,9,6,0)');
+    g.fillStyle = gr;
+    let any = false;
+    for (let ty = Math.floor(y0 / TILE); ty <= Math.floor((y0 + S) / TILE); ty++)
+      for (let tx = Math.floor(x0 / TILE); tx <= Math.floor((x0 + S) / TILE); tx++) {
+        if (tx < 0 || ty < 0 || tx >= w || ty >= h || tiles[ty * w + tx] !== 1) continue;
+        g.fillRect(Math.round(tx * TILE - x0), Math.round(ty * TILE - y0), TILE, TILE);
+        any = true;
+      }
+    return any ? c : null;
   }
   updateDecals(dt) {
     for (const d of this.decals) d.life -= dt;
@@ -1099,6 +1121,39 @@ export class WorldRenderer {
     g.putImageData(img, 0, 0);
     return c;
   }
+}
+
+// A small picture of the whole map (menu and map vote), 4 px a tile
+export function mapThumb(map) {
+  const th = map.theme,
+    P = 4,
+    c = document.createElement('canvas');
+  c.width = map.w * P;
+  c.height = map.h * P;
+  const g = c.getContext('2d'),
+    sky = g.createLinearGradient(0, 0, 0, c.height);
+  sky.addColorStop(0, th.sky[0]);
+  sky.addColorStop(0.6, th.sky[1]);
+  sky.addColorStop(1, th.sky[2]);
+  g.fillStyle = sky;
+  g.fillRect(0, 0, c.width, c.height);
+  const at = (x, y) => (y < 0 ? 1 : map.tiles[y * map.w + x]),
+    // more contrast than in play, so caves read at this size
+    wall = shade(th.dirtDark, -0.45),
+    rock = [shade(th.dirt, 0.1), shade(th.dirt, 0.04)];
+  for (let y = 0; y < map.h; y++)
+    for (let x = 0; x < map.w; x++) {
+      const v = at(x, y),
+        px = x * P,
+        py = y * P;
+      if (v !== 1 && map.bg[y * map.w + x]) R(g, px, py, P, P, wall);
+      if (v === 1) {
+        R(g, px, py, P, P, rock[hash(x, y) < 0.5 ? 0 : 1]);
+        if (at(x, y - 1) !== 1) R(g, px, py, P, 2, th.grass);
+      } else if (v === 2) R(g, px, py, P, 2, th.plat);
+      else if (v === 3) R(g, px, py, P, P, at(x, y - 1) === 3 ? th.hazardDeep : th.hazard);
+    }
+  return c;
 }
 
 // ------------------------------------------------------------ guns
@@ -1474,14 +1529,39 @@ export function drawSoldier(ctx, s, t, isMe) {
     ctx.textAlign = 'center';
     if (s.reloading) {
       ctx.font = `700 10px ${FONT_UI}`;
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(8,10,14,0.8)';
+      ctx.strokeText('Reloading', s.x, s.y - 58);
       ctx.fillStyle = '#ffd27a';
-      ctx.fillText('Reloading', s.x, s.y - 57);
+      ctx.fillText('Reloading', s.x, s.y - 58);
       ctx.font = `700 12px ${FONT_UI}`;
     }
-    ctx.fillStyle = 'rgba(0,0,0,0.65)';
-    ctx.fillText(s.name, s.x + 1, s.y - 44);
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(8,10,14,0.8)';
+    ctx.strokeText(s.name, s.x, s.y - 45);
     ctx.fillStyle = s.color;
     ctx.fillText(s.name, s.x, s.y - 45);
+    if (s.lead) {
+      // whoever is in front wears a small crown
+      const cy = s.y - (s.reloading ? 69 : 58);
+      ctx.fillStyle = '#ffd23f';
+      ctx.strokeStyle = 'rgba(8,10,14,0.85)';
+      ctx.lineWidth = 2;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(s.x - 8, cy);
+      ctx.lineTo(s.x - 9, cy - 9);
+      ctx.lineTo(s.x - 4, cy - 5);
+      ctx.lineTo(s.x, cy - 11);
+      ctx.lineTo(s.x + 4, cy - 5);
+      ctx.lineTo(s.x + 9, cy - 9);
+      ctx.lineTo(s.x + 8, cy);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.fill();
+    }
     if (s.mate) {
       ctx.fillStyle = s.color;
       ctx.beginPath();
