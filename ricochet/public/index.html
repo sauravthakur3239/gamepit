@@ -190,6 +190,39 @@
       <small>Nothing happens? Turn off rotation lock.</small>
     </div>
     <noscript><p style="color: #fff; padding: 2em">Ricochet needs JavaScript.</p></noscript>
+    <script>
+      // For a moment after an update, this page and game.js can come from different versions, and the game stops
+      // while it loads. Then load once more; if that fails too, say so. game.js sets gameReady once it is running.
+      (() => {
+        let told = false;
+        window.loadFailed = () => {
+          if (told || window.gameReady || performance.now() > 60000) return;
+          told = true;
+          let again = navigator.onLine;
+          try {
+            if (Date.now() - sessionStorage.getItem('reloadedAt') < 600000) again = false;
+            if (again) sessionStorage.setItem('reloadedAt', Date.now());
+          } catch (e) {
+            again = false; // nowhere to remember it: reloading could go on forever
+          }
+          const note = document.createElement('div');
+          note.style.cssText =
+            'position:fixed;z-index:9999;inset:auto 0 0;padding:14px 14px calc(14px + env(safe-area-inset-bottom));background:#10131a;color:#fff;font:600 16px/1.4 system-ui,sans-serif;text-align:center';
+          note.textContent = again ? 'Getting the latest version…' : "The game didn't finish loading. ";
+          if (again) setTimeout(() => location.reload(), 3000);
+          else {
+            const b = document.createElement('button');
+            b.textContent = 'Try again';
+            b.style.cssText =
+              'margin-left:10px;padding:10px 18px;border:0;border-radius:6px;background:#fff;color:#10131a;font:inherit;cursor:pointer';
+            b.onclick = () => location.reload();
+            note.append(b);
+          }
+          document.body.append(note);
+        };
+        addEventListener('error', (e) => /\/game\.js/.test(e.filename || e.target.src) && loadFailed(), true);
+      })();
+    </script>
     <script type="module" src="game.js"></script>
   </body>
 </html>

@@ -74,7 +74,7 @@ The Worker URLs use your account's `workers.dev` subdomain. The arcade's [`games
 
 ## Adding a game
 
-1. Make a new folder next to the others (copying `ricochet/` is the quickest start), give it a unique `name` in `package.json` and `wrangler.jsonc`, and add it to `workspaces` in the root `package.json`.
+1. Make a new folder next to the others (copying `ricochet/` is the quickest start), give it a unique `name` in `package.json` and `wrangler.jsonc`, and add it to `workspaces` in the root `package.json`. Keep the small script above `game.js` in `index.html` and the `window.gameReady` lines in `src/main.js`: right after a deploy, old and new files can be served together for a moment, and they make the game load itself once more instead of getting stuck.
 2. Add it to the filters in `.github/workflows/deploy.yml` and the "Deploy everything" list there.
 3. List it in the arcade: screenshots in `arcade/public/img/` and an entry in `arcade/public/games.json` (see [`arcade/README.md`](arcade/README.md#adding-a-game)).
 

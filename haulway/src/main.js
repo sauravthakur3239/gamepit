@@ -85,6 +85,7 @@ try {
     preserveDrawingBuffer: DEV,
   });
 } catch (e) {
+  window.gameReady = true; // the message is up: loading again would not help
   $('loadText').textContent = 'This browser could not start 3D graphics. Try another browser, or turn on WebGL.';
   throw e;
 }
@@ -285,6 +286,7 @@ async function boot() {
     };
   showTitle();
   requestAnimationFrame(loop);
+  window.gameReady = true; // see the script in index.html
 }
 
 // Draw everything once behind the loading screen: the whole countryside, and one of every trailer, car and marker.
@@ -1813,5 +1815,6 @@ function teleport(x, z, h) {
 boot().catch((e) => {
   console.error(e);
   $('loadText').textContent = 'Something went wrong: ' + e.message;
+  window.loadFailed?.();
 });
 export { TAU, TRAILERS };

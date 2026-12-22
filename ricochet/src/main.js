@@ -38,6 +38,7 @@ try {
     preserveDrawingBuffer: DEV,
   });
 } catch (e) {
+  window.gameReady = true; // the message is up: loading again would not help
   $('title').querySelector('.tag').textContent =
     'This browser could not start 3D graphics. Try another browser, or turn on WebGL.';
   for (const b of $('title').querySelectorAll('button')) b.style.display = 'none';
@@ -1773,6 +1774,7 @@ G.state = 'title';
 startTitleSpin();
 setScreen('title');
 requestAnimationFrame(frame);
+window.gameReady = true; // see the script in index.html
 
 // ---------- dev helpers (?dev) ----------
 if (DEV) {

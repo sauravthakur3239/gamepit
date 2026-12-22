@@ -197,7 +197,13 @@ function launchGame(g, room) {
 
 // Handles every load: first launch, restart, and in-place game switching.
 iframe.addEventListener('load', () => {
-  if (!loadingGame) return;
+  if (!loadingGame) {
+    // the game loaded itself again (it does that once when an update catches it halfway): repeat what it was told
+    if (!framed) return;
+    sendInsets();
+    if (!menu.hidden) tellMenu(true);
+    return;
+  }
   loadingGame = false;
   clearLoadTimers();
   showButton(true);

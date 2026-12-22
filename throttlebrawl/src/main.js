@@ -125,6 +125,7 @@ let renderer;
 try {
   renderer = new THREE.WebGLRenderer({ canvas, antialias: !mobile, powerPreference: 'high-performance' });
 } catch (e) {
+  window.gameReady = true; // the message is up: loading again would not help
   document.body.innerHTML =
     '<p class="nogl">This browser could not start 3D graphics. Try another browser, or turn on WebGL.</p>';
   throw e;
@@ -3073,3 +3074,4 @@ buildRace(Math.floor(Math.random() * TRACKS.length), 1, true);
 if (roomCode(new URLSearchParams(location.search).get('room'))) openOnline();
 else openTitle();
 requestAnimationFrame(frame);
+window.gameReady = true; // see the script in index.html
