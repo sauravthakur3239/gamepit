@@ -7,6 +7,7 @@ export class ClipRecorder {
   constructor(canvas) {
     this.canvas = canvas;
     this.rec = null;
+    this.stream = null;
     this.chunks = [];
     this.last = null; // { blob, ext }
     this.type =
@@ -22,7 +23,7 @@ export class ClipRecorder {
   start() {
     if (!this.type || this.rec) return;
     try {
-      const stream = this.canvas.captureStream(30);
+      const stream = (this.stream = this.canvas.captureStream(30));
       const a = audioStream();
       if (a) for (const t of a.getAudioTracks()) stream.addTrack(t);
       this.chunks = [];
@@ -33,7 +34,23 @@ export class ClipRecorder {
       this.rec.start();
     } catch {
       this.rec = null;
+      this.endCapture();
     }
+  }
+
+  hold(on) {
+    try {
+      if (on) this.rec?.pause();
+      else this.rec?.resume();
+    } catch {
+      /* not recording */
+    }
+  }
+
+  // A canvas capture keeps copying frames until its video track is stopped. (The sound track is shared: leave it.)
+  endCapture() {
+    for (const t of this.stream?.getVideoTracks() || []) t.stop();
+    this.stream = null;
   }
 
   stop() {
@@ -42,6 +59,7 @@ export class ClipRecorder {
     this.rec = null;
     return new Promise((resolve) => {
       rec.onstop = () => {
+        this.endCapture();
         if (!this.chunks.length) {
           this.last = null;
           resolve(null);
@@ -59,6 +77,7 @@ export class ClipRecorder {
       try {
         rec.stop();
       } catch {
+        this.endCapture();
         resolve(null);
       }
     });

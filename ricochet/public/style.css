@@ -77,8 +77,16 @@ button {
 button:focus-visible,
 select:focus-visible,
 input:focus-visible {
-  outline: 2px solid var(--cyan);
+  outline: 3px solid var(--white);
   outline-offset: 3px;
+}
+/* the cut corners also cut off anything drawn outside the button */
+.lvl:focus-visible,
+.row button:not(.small):focus-visible,
+button.big:focus-visible,
+button.small:focus-visible,
+button.icon:focus-visible {
+  outline-offset: -5px;
 }
 
 /* chamfered steel: top-left and bottom-right corners cut */
@@ -127,6 +135,12 @@ body.touch.playing #touch {
 }
 body.cam #atmo::after {
   opacity: 0.12;
+}
+/* the moving grain is a layer four screens in size: too much for a phone */
+@media (pointer: coarse) {
+  #atmo::after {
+    display: none;
+  }
 }
 @keyframes grain {
   0% {
@@ -338,6 +352,25 @@ body.kick #scope svg {
 }
 #hud button {
   pointer-events: auto;
+}
+body.cam #hud button {
+  pointer-events: none; /* invisible during the bullet cam: taps there mean "skip" */
+}
+#clickAim {
+  position: fixed;
+  left: 50%;
+  top: 58%;
+  transform: translateX(-50%);
+  padding: 7px 16px 8px;
+  background: rgba(7, 10, 13, 0.78);
+  border-bottom: 3px solid var(--cyan);
+  font-size: 18px;
+  font-weight: 700;
+  pointer-events: none;
+  visibility: hidden;
+}
+body.playing:not(.cam) #clickAim.on {
+  visibility: visible;
 }
 #hud > * {
   transition: opacity 0.25s;
@@ -1346,6 +1379,10 @@ button.small {
     transform: rotate(90deg);
   }
 }
+#rotate small {
+  color: var(--muted);
+  font-size: 16px;
+}
 @media (orientation: portrait) and (pointer: coarse) {
   #rotate {
     display: flex;
@@ -1466,6 +1503,16 @@ body.cam #hud > *:not(#popup) {
 
 /* ---------- small screens (phones in landscape) ---------- */
 @media (max-height: 520px) {
+  /* below the aiming circle, clear of the FIRE button */
+  #coach {
+    top: auto;
+    bottom: max(10px, var(--sa-b));
+    width: min(440px, 62vw);
+    padding: 6px 14px;
+  }
+  #coachText {
+    font-size: 16px;
+  }
   .panel {
     padding: 14px 20px;
     max-height: calc(100vh - 20px - var(--sa-t) - var(--sa-b));
@@ -1643,6 +1690,9 @@ body.cam #hud > *:not(#popup) {
   }
   .tracer circle {
     opacity: 1;
+  }
+  #popup.go {
+    animation: popWrap 2.4s linear forwards !important;
   }
   #popup.go b {
     animation: stamp 0.01ms both !important;

@@ -35,6 +35,9 @@ export class Input {
     // --- mouse / keyboard ---
     // If the browser refuses pointer lock, fall back to: drag to aim, click (without dragging) to fire.
     this.lockFailed = false;
+    this.clickLock = false; // the pending lock request came from a click on the game
+    this.unlockedAt = -1e9;
+    this.wheelAt = 0;
     this.drag = null;
     const mouseDown = (e) => {
       if (!this.enabled) {
@@ -51,7 +54,7 @@ export class Input {
         return;
       }
       if (!this.lockFailed && !this.touch) {
-        this.requestLock();
+        this.requestLock(true);
         return;
       }
       this.drag = { x: e.clientX, y: e.clientY, moved: false };
@@ -75,8 +78,12 @@ export class Input {
     document.addEventListener('pointerlockchange', () => {
       const was = this.locked;
       this.locked = document.pointerLockElement === canvas;
-      if (was && !this.locked) this.events.push('unlocked');
+      if (was && !this.locked) {
+        this.unlockedAt = performance.now();
+        this.events.push('unlocked');
+      }
     });
+    document.addEventListener('pointerlockerror', () => this.lockRefused()); // browsers without a promise
     document.addEventListener('mousemove', (e) => {
       if (!this.locked) return;
       this.mouseLook.x += e.movementX;
@@ -87,6 +94,10 @@ export class Input {
       (e) => {
         if (!this.enabled) return;
         e.preventDefault();
+        // a trackpad sends dozens of these per swipe: one zoom step at a time
+        const now = performance.now();
+        if (now - this.wheelAt < 180 || Math.abs(e.deltaY) < 2) return;
+        this.wheelAt = now;
         this.events.push(e.deltaY < 0 ? 'zoomIn' : 'zoomOut');
       },
       { passive: false },
@@ -162,17 +173,27 @@ export class Input {
     addEventListener('deviceorientation', (e) => this.onOrientation(e));
   }
 
-  requestLock() {
-    // fails quietly when not allowed (e.g. no recent click); the next click on the game retries
+  // A refusal only counts when it answers a click on the game: browsers also refuse without a recent click (resuming
+  // with Esc) and for a moment after Esc released the mouse. Then the next click simply asks again.
+  requestLock(fromClick = false) {
+    this.clickLock = fromClick;
     try {
       const p = this.canvas.requestPointerLock();
-      if (p && p.catch)
-        p.catch((err) => {
-          if (err && err.name !== 'SecurityError') this.lockFailed = true;
-        });
+      if (p && p.catch) p.catch(() => this.lockRefused());
     } catch {
-      this.lockFailed = true;
+      this.lockRefused();
     }
+  }
+
+  lockRefused() {
+    if (!this.clickLock || this.lockFailed || performance.now() - this.unlockedAt < 1500) return;
+    this.lockFailed = true;
+    this.events.push('dragmode');
+  }
+
+  // Waiting for a click before the mouse can aim?
+  get needsClick() {
+    return !this.touch && !this.locked && !this.lockFailed;
   }
 
   exitLock() {

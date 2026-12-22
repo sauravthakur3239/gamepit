@@ -6,7 +6,8 @@ import { FX } from './fx.js';
 import { tracePath, pointAt, MAX_BOUNCES } from './ballistics.js';
 import { Input } from './input.js';
 import { ClipRecorder } from './clip.js';
-import { sfx, unlockAudio, isMuted, setMuted, getVolume, setVolume } from './audio.js';
+import { sfx, unlockAudio, holdAudio, isMuted, setMuted, getVolume, setVolume } from './audio.js';
+import { store } from './store.js';
 
 const $ = (id) => document.getElementById(id);
 const FOV_WIDE = 62;
@@ -36,7 +37,7 @@ const renderer = new THREE.WebGLRenderer({
 });
 renderer.setPixelRatio(Math.min(Math.max(1, devicePixelRatio || 1), 2));
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
 const scene = new THREE.Scene();
@@ -51,6 +52,7 @@ document.body.classList.toggle('touch', input.touch);
 let lastW = 0;
 let lastH = 0;
 let lastPR = 0;
+let stale = true; // the picture needs drawing again even though nothing in the game moved
 function resize() {
   const vv = window.visualViewport;
   const w = Math.max(1, Math.round(vv ? vv.width : innerWidth));
@@ -61,6 +63,7 @@ function resize() {
   lastH = h;
   lastPR = pr;
   renderer.setSize(w, h, false);
+  stale = true;
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
@@ -70,34 +73,36 @@ addEventListener('orientationchange', () => {
   setTimeout(resize, 120);
 });
 window.visualViewport?.addEventListener('resize', resize);
-// Receive host safe-area insets when embedded in arcade/public/play.html (matches JetStrike).
+// Messages from the arcade's player (arcade/public/play.js) when the game runs inside it.
+let held = false; // the arcade's menu is open over the game: everything stops until it closes
 addEventListener('message', (e) => {
   const d = e.data;
-  if (parent === window || e.source !== parent || d?.type !== 'arcade:safe-area') return;
-  for (const k of ['t', 'r', 'b', 'l'])
-    document.documentElement.style.setProperty(`--host-sa-${k}`, `${Math.max(0, Math.min(120, +d[k] || 0))}px`);
-  resize();
+  if (parent === window || e.source !== parent) return;
+  if (d?.type === 'arcade:safe-area') {
+    for (const k of ['t', 'r', 'b', 'l'])
+      document.documentElement.style.setProperty(`--host-sa-${k}`, `${Math.max(0, Math.min(120, +d[k] || 0))}px`);
+    resize();
+  } else if (d?.type === 'arcade:menu') {
+    held = !!d.open;
+    holdAudio(held);
+    clips.hold(held);
+    if (held) e.source.postMessage({ type: 'arcade:paused' }, e.origin);
+  }
 });
 resize();
 
-function readJSON(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 // ---------- settings & graphics quality ----------
-const settings = Object.assign({ aim: 1, tilt: 1, invert: false, quality: 'auto' }, readJSON('ricochet.settings', {}));
+const settings = Object.assign(
+  { aim: 1, tilt: 1, invert: false, quality: 'auto' },
+  store.json('ricochet.settings', {}),
+);
 function saveSettings() {
-  localStorage.setItem('ricochet.settings', JSON.stringify(settings));
+  store.set('ricochet.settings', JSON.stringify(settings));
 }
 // quality tiers: 2 = high, 1 = medium, 0 = low (also no shadows)
 const AUTO_TIER_KEY = 'ricochet.autoTier.v2';
-const savedAuto = localStorage.getItem(AUTO_TIER_KEY);
-let autoTier = savedAuto != null ? Math.max(0, Math.min(2, Number(savedAuto) || 2)) : 2;
+const savedAuto = store.get(AUTO_TIER_KEY);
+let autoTier = ['0', '1'].includes(savedAuto) ? Number(savedAuto) : 2;
 const TIER_NAMES = ['Low', 'Medium', 'High'];
 function currentTier() {
   return settings.quality === 'auto' ? autoTier : Number(settings.quality);
@@ -117,6 +122,7 @@ function applyQuality() {
   const tier = currentTier();
   renderer.setPixelRatio(pixelRatioForTier(tier, settings.quality));
   if (G.world) setShadows(G.world, tier > 0);
+  stale = true;
   resize();
 }
 // Auto quality: step down only after sustained real slowness while aiming (never on shader compile spikes).
@@ -142,7 +148,7 @@ function watchFps(elapsed) {
     if (fps.slowWindows >= 2) {
       fps.slowWindows = 0;
       autoTier--;
-      localStorage.setItem(AUTO_TIER_KEY, String(autoTier));
+      store.set(AUTO_TIER_KEY, autoTier);
       applyQuality();
       fps.settle = 3;
     }
@@ -163,8 +169,10 @@ function ringMesh(color) {
   return m;
 }
 function previewLine(opacity = 0.85) {
+  const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]);
+  geo.setAttribute('lineDistance', new THREE.Float32BufferAttribute([0, 1], 1)); // updated in place (setSeg)
   const l = new THREE.Line(
-    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]),
+    geo,
     new THREE.LineDashedMaterial({
       color: '#7fe6ff',
       dashSize: 0.7,
@@ -240,7 +248,12 @@ function makeMarker() {
 
 // Build a compact procedural sky/studio environment map for crisp reflections on visors, gunmetal, steel & bullet.
 const pmrem = new THREE.PMREMGenerator(renderer);
-let envRT = null;
+const envs = {}; // one per time of day, kept
+function setEnv(level) {
+  const tex = (envs[level.time] ||= captureEnv(level));
+  fx.setEnv(tex);
+  setEnvMap(tex);
+}
 function captureEnv(level) {
   const theme = THEMES[level.time] || THEMES.day;
   const night = level.time === 'night';
@@ -300,14 +313,11 @@ function captureEnv(level) {
   envScene.add(rimCard);
   const rt = pmrem.fromScene(envScene, 0.035);
   for (const d of disposables) d.dispose();
-  fx.setEnv(rt.texture);
-  setEnvMap(rt.texture);
-  if (envRT) envRT.dispose();
-  envRT = rt;
+  return rt.texture;
 }
 
 // ---------- game state ----------
-const progress = readJSON('ricochet.progress', {});
+const progress = store.json('ricochet.progress', {});
 const G = {
   state: 'title',
   levelIndex: 0,
@@ -344,12 +354,30 @@ function show(id, on = true) {
   $(id).classList.toggle('hidden', !on);
 }
 
+const SCREENS = ['title', 'levels', 'result', 'pause', 'settings'];
 function setScreen(name) {
-  for (const id of ['title', 'levels', 'result', 'pause', 'settings']) show(id, id === name);
+  for (const id of SCREENS) show(id, id === name);
   const playing = name === null;
   show('hud', playing);
   document.body.classList.toggle('playing', playing);
+  // Enter or Space then works on the screen's main button. (Not at once after a level: you may still be firing with Space.)
+  clearTimeout(setScreen.t);
+  if (name) setScreen.t = setTimeout(() => focusMain(name), name === 'result' ? 900 : 0);
+  else document.activeElement?.blur?.();
 }
+function focusMain(name) {
+  const screen = $(name);
+  if (screen.classList.contains('hidden') || screen.contains(document.activeElement)) return;
+  const open = [...screen.querySelectorAll('.lvl:not(.locked)')];
+  const main = open.pop() || screen.querySelector('button.big:not(.hidden)');
+  main?.focus({ preventScroll: name !== 'levels' });
+}
+
+// Take one-shot animation classes off when they end. Otherwise they all play again whenever the HUD reappears.
+document.addEventListener('animationend', (e) => {
+  if (e.animationName === 'kick') document.body.classList.remove('kick');
+  else e.target.classList?.remove('go', 'hit', 'eject');
+});
 
 // ---------- level flow ----------
 function startLevel(i) {
@@ -357,18 +385,20 @@ function startLevel(i) {
   if (G.world) {
     disposeLevel(G.world, scene);
   }
+  dropShot();
   fx.clear();
+  $('popup').classList.remove('go');
   for (const m of G.markers) {
     scene.remove(m);
     m.material.dispose();
   }
   clearResultTimers();
-  document.body.classList.remove('cam');
   G.levelIndex = i;
   G.level = LEVELS[i];
   G.world = buildLevel(G.level, scene, { mobile });
+  fx.colliders = G.world.colliders;
   applyQuality();
-  captureEnv(G.level);
+  setEnv(G.level);
   fx.smokeTint = G.level.time === 'night' ? 0.4 : G.level.time === 'dusk' ? 0.8 : 1;
   fps.settle = 3.5;
   fps.slowWindows = 0;
@@ -380,8 +410,6 @@ function startLevel(i) {
   G.kills = 0;
   G.cooldown = 0.4;
   G.zoomIdx = 0;
-  G.shot = null;
-  G.cam = null;
   G.breath = 1;
   G.winded = false;
   G.lastClip = false;
@@ -400,11 +428,12 @@ function startLevel(i) {
     r.marker = m;
     return m;
   });
+  warmUp();
   G.state = 'aim';
   setScreen(null);
   show('camOverlay', false);
   $('lvlName').textContent = `${i + 1}. ${G.level.name}`;
-  if (i === 0 && localStorage.getItem('ricochet.tutorial') !== 'done') startTutorial();
+  if (i === 0 && store.get('ricochet.tutorial') !== 'done') startTutorial();
   else {
     stopTutorial();
     showHint(G.level.hint);
@@ -412,6 +441,27 @@ function startLevel(i) {
   updateHud();
   input.enabled = true;
   if (!input.touch) input.requestLock();
+}
+
+// Forget a shot in progress and its bullet cam (restarting, or leaving for the menu).
+function dropShot() {
+  if (G.cam) clips.stop();
+  G.shot = G.cam = null;
+  G.pending = [];
+  fx.endBullet();
+  show('camOverlay', false);
+  document.body.classList.remove('cam', 'scoped');
+  camera.up.set(0, 1, 0);
+}
+
+// Draw the new level once, with every effect and aiming aid in view, so all shaders and textures are ready before play.
+function warmUp() {
+  camera.rotation.set(G.view.pitch, G.view.yaw, 0);
+  camera.fov = FOV_WIDE;
+  camera.updateProjectionMatrix();
+  for (const o of previewHidden) o.visible = true;
+  fx.warmUp(camera, () => renderer.render(scene, camera));
+  hidePreview();
 }
 
 function showHint(text) {
@@ -486,7 +536,9 @@ function updateHud() {
 }
 
 function setZoom(idx) {
-  G.zoomIdx = (idx + ZOOMS.length) % ZOOMS.length;
+  idx = (idx + ZOOMS.length) % ZOOMS.length;
+  if (idx === G.zoomIdx) return;
+  G.zoomIdx = idx;
   sfx.zoom();
   updateHud();
 }
@@ -516,7 +568,7 @@ function aimDirection(out) {
 }
 
 function fire() {
-  if (G.state !== 'aim' || G.shot) return;
+  if (G.state !== 'aim' || G.shot || !robotsLeft()) return;
   if (G.cooldown > 0 || G.bullets <= 0) {
     sfx.dryFire();
     return;
@@ -620,10 +672,7 @@ function shatterGlass(e, rate) {
 }
 
 function muzzleFlash() {
-  const f = $('flash');
-  f.classList.remove('go');
-  void f.offsetWidth;
-  f.classList.add('go');
+  replay($('flash'));
 }
 
 // Process path events up to distance s. `rate` slows sounds during bullet cam.
@@ -737,7 +786,8 @@ function finishShot(shot) {
   const world = G.world;
   const later = (won, ms) =>
     setTimeout(() => {
-      if (G.world === world && G.state !== 'menu') levelResult(won);
+      if (held) later(won, 300);
+      else if (G.world === world && G.state !== 'menu' && G.state !== 'title') levelResult(won);
     }, ms);
   if (robotsLeft() === 0) later(true, 700);
   else if (G.bullets <= 0) later(false, 900);
@@ -784,11 +834,12 @@ function startBulletCam(path, predicted) {
   fx.startTrail(true);
   fx.muzzle(path.points[0], G.cam.camDir);
   camera.fov = 50;
+  $('camInfo').classList.remove('go');
   show('camOverlay', true);
   $('camInfo').textContent = '';
   $('camSlow').textContent = '';
   G.lastClip = false;
-  clips.start();
+  if (currentTier() > 0) clips.start(); // encoding video is too much for the slowest devices
   sfx.whoosh();
 }
 
@@ -864,10 +915,14 @@ function updateCam(dt) {
         new THREE.Vector3(0, blast ? 0.8 : 1.0, 0),
       );
       const from = camera.position.clone().sub(center);
+      const start = camera.position.clone();
       const rMin = blast ? 7 : 4.2,
         rMax = blast ? 9 : 5.6;
       c.orbit = {
         center,
+        start,
+        look: camTarget.clone(),
+        dist: 0,
         ang: Math.atan2(from.x, from.z),
         r: THREE.MathUtils.clamp(Math.hypot(from.x, from.z) + 3, rMin, rMax),
         t: 0,
@@ -897,13 +952,24 @@ function updateCam(dt) {
     const hit = ray
       .intersectObjects(G.world.colliders, false)
       .find((h) => h.object.userData.mat !== 'barrel' && h.object.userData.mat !== 'glass');
-    if (hit) want.setLength(Math.max(0.8, hit.distance - 0.3));
-    camera.position.copy(o.center).add(want);
-    camera.up.set(0, 1, 0);
-    camera.lookAt(o.center);
+    const room = hit ? Math.max(0.8, Math.min(want.length(), hit.distance - 0.3)) : want.length();
+    // move in at once when a wall is in the way, back out gently after it
+    o.dist = !o.dist || room < o.dist ? room : o.dist + (room - o.dist) * (1 - Math.exp(-dt * 3));
+    want.setLength(o.dist);
+    // pull back from the bullet to the orbit instead of cutting to it
+    const e = THREE.MathUtils.smootherstep(o.t, 0, calm.matches ? 0.01 : 0.5);
+    camera.position
+      .copy(o.center)
+      .add(want)
+      .lerp(o.start, 1 - e);
+    camera.up.lerp(up, e).normalize();
+    camera.lookAt(camTarget.copy(o.look).lerp(o.center, Math.min(1, e * 1.6)));
     camera.fov = THREE.MathUtils.lerp(camera.fov, 50, 1 - Math.exp(-dt * 3));
     fx.fadeTrail(dt);
-    if (k >= 1) endBulletCam();
+    if (k >= 1) {
+      endBulletCam();
+      return timeScale;
+    }
   }
   camShake(c, dt);
   camera.updateProjectionMatrix();
@@ -922,7 +988,7 @@ function camShake(c, dt) {
 }
 
 function skipCam() {
-  if (!G.cam) return;
+  if (!G.cam || G.cam.t < 0.35) return; // a double click fires, but doesn't throw the replay away
   runEvents(G.shot, Infinity, 1);
   endBulletCam();
 }
@@ -946,6 +1012,10 @@ function endBulletCam() {
   });
   camera.up.set(0, 1, 0);
   camera.position.set(...G.level.sniper.pos);
+  camera.rotation.set(G.view.pitch, G.view.yaw, 0);
+  camera.fov = fovFor(ZOOMS[G.zoomIdx]);
+  camera.updateProjectionMatrix();
+  G.cooldown = Math.min(G.cooldown, 0.3); // the bolt was worked during the replay
   G.state = 'aim';
   input.enabled = true;
   sfx.bolt();
@@ -975,7 +1045,7 @@ function levelResult(won) {
       (G.levelIndex === LEVELS.length - 1 ? '<br><b>You cleared every level!</b> Go back for 3 stars.' : '');
     const prev = progress[lvl.id] || { stars: 0, score: 0 };
     progress[lvl.id] = { stars: Math.max(prev.stars, stars), score: Math.max(prev.score, G.score) };
-    localStorage.setItem('ricochet.progress', JSON.stringify(progress));
+    store.set('ricochet.progress', JSON.stringify(progress));
     sfx.win();
   } else {
     $('resInfo').textContent =
@@ -1055,18 +1125,24 @@ function renderLevels() {
   });
 }
 
+// Pausing works while aiming and in the bullet cam, and goes back to whichever it was.
 function pause() {
-  if (G.state !== 'aim') return;
+  if (G.state !== 'aim' && G.state !== 'cam') return;
+  G.pausedFrom = G.state;
   G.state = 'paused';
   input.enabled = false;
+  input.breath = false;
   input.exitLock();
+  clips.hold(true);
   setScreen('pause');
 }
 
 function resume() {
-  G.state = 'aim';
+  unlockAudio();
+  clips.hold(false);
+  G.state = G.pausedFrom;
   setScreen(null);
-  input.enabled = true;
+  input.enabled = G.state === 'aim';
   updateHud();
   if (!input.touch) input.requestLock();
 }
@@ -1078,16 +1154,21 @@ function frame(now) {
   const elapsed = (now - lastT) / 1000;
   const realDt = Math.min(0.05, elapsed);
   lastT = now;
+  if (held) {
+    input.take();
+    if (stale) draw();
+    return;
+  }
   tick(realDt);
   if (!DEV) watchFps(elapsed);
 }
 
-function tick(realDt) {
-  if (!G.world) {
-    renderer.render(scene, camera);
-    return;
-  }
+function draw() {
+  stale = false;
+  renderer.render(scene, camera);
+}
 
+function tick(realDt) {
   const inp = input.take();
   for (const e of inp.events) {
     if (G.state === 'aim') {
@@ -1096,13 +1177,14 @@ function tick(realDt) {
       else if (e === 'zoomIn') setZoom(Math.min(ZOOMS.length - 1, G.zoomIdx + 1));
       else if (e === 'zoomOut') setZoom(Math.max(0, G.zoomIdx - 1));
       else if (e === 'restart') startLevel(G.levelIndex);
+      else if (e === 'dragmode') showHint('Drag to aim, click to fire.');
       else if (e === 'unlocked' || e === 'pause') pause();
-    } else if (G.state === 'cam' && e === 'skip') {
-      skipCam();
+    } else if (G.state === 'cam') {
+      if (e === 'skip') skipCam();
+      else if (e === 'unlocked' || e === 'pause') pause();
     } else if (G.state === 'paused' && e === 'pause') {
       if (!$('settings').classList.contains('hidden')) {
         sfx.click();
-        show('settings', false);
         setScreen(settingsFrom);
       } else {
         sfx.click();
@@ -1111,7 +1193,15 @@ function tick(realDt) {
     } else if (G.state === 'result' && e === 'restart') {
       sfx.click();
       startLevel(G.levelIndex);
-    }
+    } else if (G.state === 'title' && e === 'pause' && $('title').classList.contains('hidden')) {
+      sfx.click();
+      setScreen('title');
+    } else if (G.state === 'menu' && e === 'pause') $('levelsBack').click();
+  }
+  // nothing moves while paused, so the last picture stays up
+  if (G.state === 'paused') {
+    if (stale) draw();
+    return;
   }
 
   let dt = realDt;
@@ -1120,22 +1210,17 @@ function tick(realDt) {
   } else if (G.state === 'aim') {
     updateAim(realDt, inp);
   }
-  if (G.state !== 'paused' && G.state !== 'title' && G.state !== 'menu') {
-    G.time += realDt;
-    G.gameTime += dt;
-    runPending();
-    // Freeze moving plates and living robot positions during the bullet-cam fly phase
-    // so the bullet visually strikes the exact point pre-traced by ballistics.js.
-    const freezeWorld = G.state === 'cam' && G.cam && G.cam.phase === 'fly';
-    G.world.update(dt, !freezeWorld);
-    if (!freezeWorld) for (const r of G.world.robots) r.update(dt, G.time);
-    fx.update(dt);
-  } else if (G.state !== 'paused') {
-    G.time += realDt;
-    for (const r of G.world.robots) r.update(realDt, G.time);
-  }
+  G.time += realDt;
+  G.gameTime += dt;
+  runPending();
+  // Freeze moving plates and living robot positions during the bullet-cam fly phase
+  // so the bullet visually strikes the exact point pre-traced by ballistics.js.
+  const freezeWorld = G.state === 'cam' && G.cam && G.cam.phase === 'fly';
+  G.world.update(dt, !freezeWorld);
+  if (!freezeWorld) for (const r of G.world.robots) r.update(dt, G.time);
+  fx.update(dt);
   updateMarkers();
-  renderer.render(scene, camera);
+  draw();
 }
 
 function updateAim(dt, inp) {
@@ -1185,6 +1270,7 @@ function updateAim(dt, inp) {
   camera.fov = THREE.MathUtils.lerp(camera.fov, fov, 1 - Math.exp(-dt * 14));
   camera.updateProjectionMatrix();
   document.body.classList.toggle('scoped', zoom > 1);
+  $('clickAim').classList.toggle('on', input.needsClick);
   $('reticle').classList.toggle('cooling', G.cooldown > 0);
 
   // a missed shot flies at full speed, visible from the scope
@@ -1205,6 +1291,11 @@ function updateAim(dt, inp) {
   }
   updatePreview(fov);
   updateTutorial(dt);
+}
+
+let rangeShown = '';
+function setRange(text) {
+  if (text !== rangeShown) $('range').textContent = rangeShown = text;
 }
 
 function updatePreview(fov) {
@@ -1231,8 +1322,9 @@ function updatePreview(fov) {
     ring.material.color.set(colorFor(e));
   };
   const setSeg = (line, a, b, col) => {
-    line.geometry.setFromPoints([a, b]);
-    line.computeLineDistances();
+    const { position, lineDistance } = line.geometry.attributes;
+    position.setXYZ(0, a.x, a.y, a.z).setXYZ(1, b.x, b.y, b.z).needsUpdate = true;
+    lineDistance.setX(1, a.distanceTo(b)).needsUpdate = true;
     line.material.color.set(col);
     line.visible = true;
   };
@@ -1273,7 +1365,7 @@ function updatePreview(fov) {
 
   if (!first || first.type === 'end') {
     hidePreview();
-    rangeEl.textContent = '';
+    setRange('');
     return;
   }
   const dist = Math.round(first.s);
@@ -1303,19 +1395,19 @@ function updatePreview(fov) {
     const targetDist = targetEv ? Math.round(targetEv.s) : dist;
     const blastCount = G.blastRobots.size;
     const blastTag = blastCount ? `BLAST ×${blastCount}` : 'BLAST';
-    if (third && third.type === 'robot') rangeEl.textContent = `${targetDist} m · 2× BANK LOCK`;
-    else if (third && third.type === 'barrel') rangeEl.textContent = `${targetDist} m · 2× ${blastTag}`;
-    else if (second && second.type === 'robot') rangeEl.textContent = `${targetDist} m · BANK LOCK`;
-    else if (second && second.type === 'barrel') rangeEl.textContent = `${targetDist} m · BANK ${blastTag}`;
-    else if (hitShield) rangeEl.textContent = `${dist} m · SHIELD`;
-    else if (second && second.type === 'bounce') rangeEl.textContent = `${dist} m · 2× BOUNCE`;
-    else rangeEl.textContent = `${dist} m · BOUNCE`;
+    if (third && third.type === 'robot') setRange(`${targetDist} m · 2× BANK LOCK`);
+    else if (third && third.type === 'barrel') setRange(`${targetDist} m · 2× ${blastTag}`);
+    else if (second && second.type === 'robot') setRange(`${targetDist} m · BANK LOCK`);
+    else if (second && second.type === 'barrel') setRange(`${targetDist} m · BANK ${blastTag}`);
+    else if (hitShield) setRange(`${dist} m · SHIELD`);
+    else if (second && second.type === 'bounce') setRange(`${dist} m · 2× BOUNCE`);
+    else setRange(`${dist} m · BOUNCE`);
   } else {
     P.line.visible = P.line2.visible = P.ring2.visible = P.ring3.visible = false;
     if (first.type === 'barrel') {
-      rangeEl.textContent = G.blastRobots.size ? `${dist} m · BLAST ×${G.blastRobots.size}` : `${dist} m · BLAST`;
-    } else if (first.type === 'robot') rangeEl.textContent = `${dist} m · ${first.part === 'head' ? 'HEAD' : 'LOCK'}`;
-    else rangeEl.textContent = `${dist} m`;
+      setRange(G.blastRobots.size ? `${dist} m · BLAST ×${G.blastRobots.size}` : `${dist} m · BLAST`);
+    } else if (first.type === 'robot') setRange(`${dist} m · ${first.part === 'head' ? 'HEAD' : 'LOCK'}`);
+    else setRange(`${dist} m`);
   }
 }
 
@@ -1328,10 +1420,7 @@ function updateMarkers() {
     r.marker.position.copy(r.group.position).add(tmpV.set(0, 2.5 - r.crouch * 0.5, 0));
     const blasted = G.blastRobots.has(r);
     const wantTex = blasted ? blastMarkerTex : markerTex;
-    if (r.marker.material.map !== wantTex) {
-      r.marker.material.map = wantTex;
-      r.marker.material.needsUpdate = true;
-    }
+    r.marker.material.map = wantTex;
     if (blasted) {
       r.marker.material.opacity = 1;
       r.marker.scale.set(0.036 * pulse, 0.036 * pulse, 1);
@@ -1353,8 +1442,7 @@ const TUTORIAL = [
         ? 'Move your phone to put the circle on a robot (red markers).'
         : input.touch
           ? 'Drag on the screen to put the circle on a robot (red markers).'
-          : 'Move the mouse to put the circle on a robot (red markers).' +
-            (input.locked || input.lockFailed ? '' : ' Click the game first.'),
+          : 'Move the mouse to put the circle on a robot (red markers).',
     done: (dt) => (G.onTarget ? (tut.t += dt) > 0.25 : false),
   },
   {
@@ -1387,7 +1475,7 @@ const TUTORIAL = [
 ];
 
 function startTutorial() {
-  tut = { step: 0, t: 0, finished: 0 };
+  tut = { step: 0, t: 0, finished: 0, shown: '' };
   clearTimeout(showHint.t);
   $('hint').classList.remove('on');
   $('hint').textContent = '';
@@ -1400,20 +1488,19 @@ function stopTutorial() {
 }
 function renderCoach() {
   const c = $('coach');
+  const text = tut.step < TUTORIAL.length ? TUTORIAL[tut.step].text() : 'Nice! You know it all. Take out the rest.';
+  if (text === tut.shown) return;
+  tut.shown = text;
   c.classList.toggle('done', tut.step >= TUTORIAL.length);
   $('coachStep').textContent =
     tut.step < TUTORIAL.length ? `TUTORIAL ${tut.step + 1} / ${TUTORIAL.length}` : 'TUTORIAL';
-  $('coachText').textContent =
-    tut.step < TUTORIAL.length ? TUTORIAL[tut.step].text() : 'Nice! You know it all. Take out the rest.';
+  $('coachText').textContent = text;
 }
 function updateTutorial(dt) {
   if (!tut) return;
   if (tut.step >= TUTORIAL.length) {
     tut.finished += dt;
-    if (tut.finished > 3) {
-      localStorage.setItem('ricochet.tutorial', 'done');
-      stopTutorial();
-    }
+    if (tut.finished > 3) stopTutorial();
     return;
   }
   // the hidden-robot step is pointless once that robot is gone
@@ -1422,6 +1509,7 @@ function updateTutorial(dt) {
     tut.t = 0;
     sfx.click();
     if (tut.step === TUTORIAL.length - 1 && !G.world.robots[3].alive) tut.step++;
+    if (tut.step >= TUTORIAL.length) store.set('ricochet.tutorial', 'done');
   }
   renderCoach();
 }
@@ -1432,7 +1520,7 @@ function enterGame() {
   sfx.click();
   if (input.touch) {
     // ask for motion access first: iPhone only allows the prompt straight from a tap
-    const gyro = localStorage.getItem('ricochet.tilt') !== '0' ? input.enableGyro() : Promise.resolve(false);
+    const gyro = store.get('ricochet.tilt') !== '0' ? input.enableGyro() : Promise.resolve(false);
     gyro.then(() => document.body.classList.toggle('gyro', input.gyroOn));
     // fullscreen + landscape lock where the browser allows it; never wait on these
     try {
@@ -1459,7 +1547,13 @@ async function requestWakeLock() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && wakeLock) requestWakeLock();
   if (document.visibilityState === 'hidden') pause();
+  else {
+    stale = true;
+    if (!held) unlockAudio();
+  }
 });
+// phones stop the sound for calls and app switches; the next touch or key brings it back
+for (const type of ['pointerup', 'keydown']) addEventListener(type, () => !held && unlockAudio());
 
 $('playBtn').onclick = enterGame;
 $('levelsBack').onclick = () => {
@@ -1530,14 +1624,15 @@ fireBtn.addEventListener('pointerup', (e) => {
 fireBtn.addEventListener('pointercancel', () => {
   input.breath = false;
 });
-$('tiltBtn').addEventListener('pointerdown', async (e) => {
+// (a click, not pointerdown: iPhones only show the motion permission prompt for a finished tap)
+$('tiltBtn').addEventListener('click', async (e) => {
   e.stopPropagation();
   if (input.gyroOn) {
     input.disableGyro();
-    localStorage.setItem('ricochet.tilt', '0');
+    store.set('ricochet.tilt', '0');
     showHint('Tilt aiming off. Drag to aim, use FIRE to shoot.');
   } else if (await input.enableGyro()) {
-    localStorage.setItem('ricochet.tilt', '1');
+    store.set('ricochet.tilt', '1');
     showHint('Tilt aiming on. Move your phone to aim; hold the screen to steady, let go to fire.');
   } else showHint('This device has no motion sensor, or access was denied.');
   updateHud();
@@ -1569,8 +1664,7 @@ function openSettings(from) {
   $('sVol').value = getVolume();
   $('sQuality').value = settings.quality;
   syncSettingLabels();
-  for (const id of ['title', 'levels', 'result', 'pause']) show(id, false);
-  show('settings', true);
+  setScreen('settings');
 }
 function syncSettingLabels() {
   $('vAim').textContent = `×${Number(settings.aim).toFixed(1)}`;
@@ -1609,7 +1703,7 @@ $('sQuality').onchange = (e) => {
     autoTier = 2;
     fps.slowWindows = 0;
     fps.settle = 3.5;
-    localStorage.setItem(AUTO_TIER_KEY, String(autoTier));
+    store.set(AUTO_TIER_KEY, autoTier);
   }
   saveSettings();
   applyQuality();
@@ -1625,27 +1719,26 @@ $('pSettings').onclick = () => {
 };
 $('settingsBack').onclick = () => {
   sfx.click();
-  show('settings', false);
   setScreen(settingsFrom);
 };
 $('tutorialBtn').onclick = () => {
   sfx.click();
-  localStorage.removeItem('ricochet.tutorial');
-  show('settings', false);
+  store.remove('ricochet.tutorial');
   startLevel(0);
 };
 $('coachSkip').onclick = (e) => {
   e.stopPropagation();
-  localStorage.setItem('ricochet.tutorial', 'done');
+  store.set('ricochet.tutorial', 'done');
   stopTutorial();
 };
 
 // title-screen backdrop: show the first level slowly panning
 G.world = buildLevel(LEVELS[0], scene, { mobile });
 applyQuality();
-captureEnv(LEVELS[0]);
+setEnv(LEVELS[0]);
 camera.position.set(...LEVELS[0].sniper.pos);
 G.view.pitch = -0.12;
+warmUp();
 let spinning = false;
 function titleSpin() {
   if (G.state !== 'title' && G.state !== 'menu') {
@@ -1657,6 +1750,12 @@ function titleSpin() {
 }
 function startTitleSpin() {
   if (G.state !== 'title' && G.state !== 'menu') G.state = 'title';
+  // the backdrop is the level as it was left: put the scope and aiming aids away
+  dropShot();
+  hidePreview();
+  camera.fov = FOV_WIDE;
+  camera.updateProjectionMatrix();
+  if (G.level) camera.position.set(...G.level.sniper.pos);
   if (spinning) return;
   spinning = true;
   requestAnimationFrame(titleSpin);

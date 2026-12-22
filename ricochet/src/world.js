@@ -134,6 +134,12 @@ function boxGeometry(w, h, d, tile) {
 
 const TILE = { metal: 2.5, concrete: 3, dark: 3, crate: 1.2, hazard: 1, windows: 14 };
 
+// Things that only depend on the time of day are made once and kept, so restarting a level is quick.
+const kept = {};
+function keep(key, make) {
+  return (kept[key] ||= make());
+}
+
 // Sky dome: a gradient with a bright band at the horizon, a glow round the sun (or moon) and, at night, stars.
 function makeSky(theme, night) {
   const geo = new THREE.SphereGeometry(900, 32, 16);
@@ -167,9 +173,9 @@ function makeSky(theme, night) {
         gl_FragColor = vec4(c, 1.0);
       }`,
   });
+  geo.userData.shared = true;
   const m = new THREE.Mesh(geo, mat);
   m.renderOrder = -10;
-  m.userData.dispose = true;
   return m;
 }
 
@@ -181,8 +187,7 @@ export function buildLevel(level, scene, { mobile }) {
 
   scene.fog = new THREE.Fog(theme.fog, theme.fogNear, theme.fogFar);
   scene.background = new THREE.Color(theme.horizon);
-  const sky = makeSky(theme, level.time === 'night');
-  root.add(sky);
+  root.add(keep(`sky-${level.time}`, () => makeSky(theme, level.time === 'night')));
 
   const hemi = new THREE.HemisphereLight(theme.hemiSky, theme.hemiGround, theme.hemiI);
   root.add(hemi);
@@ -212,22 +217,21 @@ export function buildLevel(level, scene, { mobile }) {
   const colliders = [];
 
   // ground
-  const gTex = groundTexture(theme.ground);
-  gTex.repeat.set(160, 160);
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(800, 800),
-    new THREE.MeshStandardMaterial({ map: gTex, roughness: 1 }),
-  );
+  const groundMat = keep(`ground-${level.time}`, () => {
+    const map = groundTexture(theme.ground);
+    map.repeat.set(160, 160);
+    return new THREE.MeshStandardMaterial({ map, roughness: 1 });
+  });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(800, 800), groundMat);
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   ground.userData.mat = 'concrete';
-  ground.userData.dispose = true;
   root.add(ground);
   colliders.push(ground);
 
-  // level boxes: [x, yBottom, z, w, h, d, material, rotY, { move, spin }]
+  // level boxes: [x, yBottom, z, w, h, d, material, rotY, { move, rock }]
   // move: { axis: 'x' | 'y' | 'z', amp, speed (cycles per second), phase } slides it back and forth
-  // spin: radians per second around the vertical axis
+  // rock: { amp, period } swings it `2 * amp` radians away from rotY and back, lingering at both ends
   const movers = [];
   for (const b of level.boxes) {
     const [x, y, z, w, h, d, mat = 'concrete', rot = 0, opts = null] = b;
@@ -244,7 +248,7 @@ export function buildLevel(level, scene, { mobile }) {
       mesh.add(edges);
     }
     if (glass) mesh.renderOrder = 5;
-    if (opts && (opts.move || opts.spin)) movers.push({ mesh, base: mesh.position.clone(), rot, ...opts });
+    if (opts && (opts.move || opts.rock)) movers.push({ mesh, base: mesh.position.clone(), rot, ...opts });
     root.add(mesh);
     colliders.push(mesh);
   }
@@ -372,20 +376,23 @@ function makeDust(level, n) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   const night = level.time === 'night';
-  const mat = new THREE.PointsMaterial({
-    size: 0.05,
-    map: dustTex,
-    color: night ? '#9fc4ff' : level.time === 'dusk' ? '#ffc394' : '#fff1d6',
-    transparent: true,
-    opacity: night ? 0.5 : 0.55,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    fog: true,
-  });
+  const mat = keep(
+    `dust-${level.time}`,
+    () =>
+      new THREE.PointsMaterial({
+        size: 0.05,
+        map: dustTex,
+        color: night ? '#9fc4ff' : level.time === 'dusk' ? '#ffc394' : '#fff1d6',
+        transparent: true,
+        opacity: night ? 0.5 : 0.55,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: true,
+      }),
+  );
   const points = new THREE.Points(geo, mat);
   points.frustumCulled = false;
   points.raycast = () => {};
-  points.userData.dispose = true;
   let t = 0;
   return {
     points,
@@ -395,7 +402,8 @@ function makeDust(level, n) {
       for (let i = 0; i < n; i++) {
         const k = seed[i];
         const j = i * 3;
-        pos[j] = base[j] + Math.sin(t * 0.21 + k) * 1.6 + t * 0.25;
+        // each speck drifts 12 m with the wind, then starts again (at its own moment, so nothing visibly jumps)
+        pos[j] = base[j] + Math.sin(t * 0.21 + k) * 1.6 + ((t * 0.25 + k) % 12) - 6;
         pos[j + 1] = base[j + 1] + Math.sin(t * 0.33 + k * 1.7) * 0.6;
         pos[j + 2] = base[j + 2] + Math.cos(t * 0.17 + k * 0.6) * 1.6;
       }
@@ -411,7 +419,7 @@ function updateMovers(world, dt) {
       const { axis = 'x', amp = 2, speed = 0.25, phase = 0 } = m.move;
       m.mesh.position[axis] = m.base[axis] + amp * Math.sin((world.clock * speed + phase) * Math.PI * 2);
     }
-    if (m.spin) m.mesh.rotation.y = m.rot + world.clock * m.spin;
+    if (m.rock) m.mesh.rotation.y = m.rot + m.rock.amp * (1 - Math.cos((world.clock * Math.PI * 2) / m.rock.period));
     m.mesh.updateMatrixWorld();
   }
 }
@@ -424,9 +432,9 @@ export function setEnvMap(tex) {
     ['glass', 1.2],
     ['barrel', 0.45],
   ]) {
+    if (!m[k].envMap) m[k].needsUpdate = true; // only the first one changes the shader
     m[k].envMap = tex;
     m[k].envMapIntensity = i;
-    m[k].needsUpdate = true;
   }
   setRobotEnvMap(tex);
 }
@@ -449,11 +457,8 @@ function mulberry(a) {
 
 export function disposeLevel(world, scene) {
   scene.remove(world.root);
+  world.sun.dispose(); // frees its shadow map
   world.root.traverse((o) => {
     if (o.geometry && !o.geometry.userData?.shared) o.geometry.dispose();
-    if (o.userData.dispose && o.material) {
-      if (o.material.map) o.material.map.dispose();
-      o.material.dispose();
-    }
   });
 }

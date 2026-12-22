@@ -1,11 +1,13 @@
 // All sounds are synthesized with WebAudio: no audio files to download.
 // `rate` < 1 lowers pitch and stretches sounds for slow motion.
 
+import { store } from './store.js';
+
 let ctx = null;
 let master = null;
 let recordDest = null;
 let noiseBuf = null;
-let muted = localStorage.getItem('ricochet.muted') === '1';
+let muted = store.get('ricochet.muted') === '1';
 
 export function unlockAudio() {
   if (!ctx) {
@@ -25,14 +27,21 @@ export function unlockAudio() {
     const d = noiseBuf.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
   }
-  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  // iOS also uses 'interrupted' (after a call, Siri or switching apps)
+  if (ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch(() => {});
+}
+
+// Silence everything on the spot and pick it up again later (the arcade's menu is open over the game).
+export function holdAudio(on) {
+  if (on) ctx?.suspend().catch(() => {});
+  else if (ctx) unlockAudio();
 }
 
 export function audioStream() {
   return recordDest ? recordDest.stream : null;
 }
 
-const storedVol = localStorage.getItem('ricochet.volume');
+const storedVol = store.get('ricochet.volume');
 const parsedVol = storedVol !== null && storedVol !== '' ? Number(storedVol) : 0.8;
 let volume = Number.isFinite(parsedVol) ? Math.min(1, Math.max(0, parsedVol)) : 0.8;
 export function getVolume() {
@@ -40,7 +49,7 @@ export function getVolume() {
 }
 export function setVolume(v) {
   volume = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.8;
-  localStorage.setItem('ricochet.volume', String(volume));
+  store.set('ricochet.volume', volume);
   if (master) master.gain.value = muted ? 0 : volume;
 }
 
@@ -49,7 +58,7 @@ export function isMuted() {
 }
 export function setMuted(m) {
   muted = m;
-  localStorage.setItem('ricochet.muted', m ? '1' : '0');
+  store.set('ricochet.muted', m ? '1' : '0');
   if (master) master.gain.value = m ? 0 : volume;
 }
 

@@ -2,6 +2,7 @@
 // analytical two-bone arm IK gripping the rifle, and invisible head/body hitboxes
 // aligned with src/ballistics.js.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { armorTexture, fabricTexture, shieldTexture } from './textures.js';
 
 let M = null;
@@ -152,8 +153,8 @@ export function setRobotEnvMap(tex) {
     'shield',
     'shieldViewport',
   ]) {
+    if (!m[k].envMap) m[k].needsUpdate = true; // only the first one changes the shader
     m[k].envMap = tex;
-    m[k].needsUpdate = true;
   }
 }
 
@@ -445,6 +446,49 @@ function part(geo, mat, x, y, z, name, shadow = true) {
   m.receiveShadow = shadow;
   m.name = name || '';
   return m;
+}
+
+// A robot is modelled from about 110 little parts. Parts that share a material and move together are joined into one
+// mesh, which halves the draw calls. Every robot joins up the same way, so the joined geometry is made once.
+const joined = new Map();
+function joinParts(groups, loose) {
+  const moving = new Set(groups);
+  groups.forEach((group, gi) => {
+    group.updateMatrixWorld(true);
+    const toGroup = group.matrixWorld.clone().invert();
+    const sets = new Map();
+    const collect = (o) => {
+      for (const c of o.children) {
+        if (moving.has(c) || loose.has(c)) continue;
+        if (c.isMesh) {
+          const key = `${gi}|${c.material.uuid}|${c.renderOrder}`;
+          if (!sets.has(key)) sets.set(key, []);
+          sets.get(key).push(c);
+        }
+        collect(c);
+      }
+    };
+    collect(group);
+    for (const [key, parts] of sets) {
+      if (parts.length < 2) continue;
+      if (!joined.has(key)) {
+        const geos = parts.map((p) => {
+          const g = p.geometry.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(toGroup, p.matrixWorld));
+          if (!g.index) g.setIndex([...Array(g.attributes.position.count).keys()]);
+          return g;
+        });
+        joined.set(key, share(mergeGeometries(geos)));
+        for (const g of geos) g.dispose();
+      }
+      const m = new THREE.Mesh(joined.get(key), parts[0].material);
+      m.name = parts[0].name;
+      m.renderOrder = parts[0].renderOrder;
+      m.castShadow = parts.some((p) => p.castShadow);
+      m.receiveShadow = parts.some((p) => p.receiveShadow);
+      for (const p of parts) p.removeFromParent();
+      group.add(m);
+    }
+  });
 }
 
 // Analytical 2-bone limb solver: orients upper arm & forearm so the gloved hand locks onto `target`.
@@ -773,6 +817,14 @@ export class Robot {
     this.antBeacon = part(g.antTip, m.accent, 0.158, 0.222, -0.045, 'head', false);
     this.headGroup.add(this.antBeacon);
 
+    joinParts(
+      [
+        ...[this.hip, pelvisGroup, this.legL, this.legR, ...this.knees, this.torso, torsoBody],
+        ...[this.armL, this.armR, this.forearmL, this.forearmR, this.rifle, this.neck, this.headGroup],
+      ],
+      new Set([this.visor, this.packBeacon, this.antBeacon]), // these change colour on their own
+    );
+
     // Collect every visual mesh for raycast metadata / dev aimPoints
     this.meshes = [];
     root.traverse((o) => {
@@ -834,8 +886,8 @@ export class Robot {
       this.shield = sh;
     }
 
-    // Operators with a cover spot sprint there and crouch when alerted.
-    this.cover = def.cover ? new THREE.Vector3(def.cover[0], y, def.cover[1]) : null;
+    // Operators with a cover spot sprint there (round the corners listed in `via`) and crouch when alerted.
+    this.route = def.cover ? [...(def.via || []), def.cover].map(([cx, cz]) => new THREE.Vector3(cx, y, cz)) : null;
     this.crouch = 0;
 
     this.patrol = def.patrol ? new THREE.Vector3(def.patrol[0], y, def.patrol[1]) : null;
@@ -858,14 +910,16 @@ export class Robot {
     const scan = this.alert ? 2.4 : 0.6;
     this.neck.rotation.y = Math.sin(time * scan + this.phase) * (this.alert ? 0.72 : 0.45);
     let moving = false;
-    if (this.cover && this.alert) {
-      const to = this.cover.clone().sub(this.group.position);
-      to.y = 0;
+    if (this.route && this.alert) {
+      const to = _tmpC.copy(this.route[0]).sub(this.group.position).setY(0);
       const dist = to.length();
       if (dist > 0.05) {
         const stepLen = Math.min(dist, 3.6 * dt);
         this.group.position.addScaledVector(to.normalize(), stepLen);
         this.turnTo(Math.atan2(to.x, to.z), dt);
+        moving = true;
+      } else if (this.route.length > 1) {
+        this.route.shift();
         moving = true;
       } else {
         this.turnTo(this.face, dt);

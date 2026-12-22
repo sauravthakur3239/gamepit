@@ -316,8 +316,8 @@ export const LEVELS = [
       [-20, 7, -66],
     ],
     boxes: [
-      // spinning deflector next to a walled pit
-      [-12, 0, -54, 3.6, 3.6, 0.3, 'metal', 0, { spin: 0.3 }],
+      // rocking deflector next to a walled pit: it lingers at the angle that reaches the guard
+      [-12, 0, -54, 3.6, 3.6, 0.3, 'metal', -0.606, { rock: { amp: 0.5, period: 6 } }],
       [-22, 0, -48.3, 10, 3.4, 0.6, 'concrete'],
       [-27.3, 0, -52, 0.6, 3.4, 8, 'concrete'],
       // sliding plate on a rail, reaching behind the long wall
@@ -358,9 +358,9 @@ export const LEVELS = [
       // right guard runs behind a container
       container(12, -57, { len: 8 }),
       plate(22, -62, [0, 0], [12, -60], { w: 3.4, h: 4.2 }),
-      // roof guard ducks behind a parapet
+      // roof guard runs round the open end of a parapet and ducks behind it
       [-18, 0, -68.5, 10, 6, 11, 'dark'],
-      [-18, 6, -66.3, 10, 2, 0.4, 'concrete'],
+      [-19.2, 6, -66.3, 7.6, 2, 0.4, 'concrete'],
       plate(-15, -73, [0, 0], [-19, -68.5], { w: 3, h: 3.6, y: 6 }),
       // centre guard: no cover
       [4, 0, -68, 3, 1.2, 3, 'crate'],
@@ -368,10 +368,38 @@ export const LEVELS = [
       [26, 0, -60, 1, 5, 40, 'dark'],
     ],
     robots: [
-      { p: [-9, 0, -45], cover: [-8.5, -51] },
-      { p: [-4, 0, -46], cover: [-4.5, -51.2] },
-      { p: [9, 0, -52], cover: [12, -60] },
-      { p: [-16, 6, -64], cover: [-19, -68.5] },
+      {
+        p: [-9, 0, -45],
+        via: [
+          [-12, -46],
+          [-12, -51],
+        ],
+        cover: [-8.5, -51],
+      },
+      {
+        p: [-4, 0, -46],
+        via: [
+          [-1, -46],
+          [-1, -51.2],
+        ],
+        cover: [-4.5, -51.2],
+      },
+      {
+        p: [9, 0, -52],
+        via: [
+          [7, -53],
+          [7, -60],
+        ],
+        cover: [12, -60],
+      },
+      {
+        p: [-16, 6, -64],
+        via: [
+          [-14.2, -64.6],
+          [-14.2, -68.5],
+        ],
+        cover: [-19, -68.5],
+      },
       { p: [6, 0, -72], patrol: [10, -76] },
     ],
   },
@@ -407,9 +435,10 @@ export const LEVELS = [
       ...glassRow(6, 18, 5.4, -50, 4, 6),
       [7, 0, -51, 0.6, 5, 0.6, 'dark'],
       [17, 0, -51, 0.6, 5, 0.6, 'dark'],
-      // furnace wall; a spinning deflector off its left end reaches the guard behind it
+      // furnace wall; a rocking deflector off its left end reaches the guard behind it, then turns edge-on
+      // to clear the way to the shield guard's plate
       [-4, 0, -66, 12, 5, 1, 'concrete'],
-      [-13, 0, -70, 3.6, 3.6, 0.3, 'metal', 0, { spin: 0.3 }],
+      [-13, 0, -70, 3.6, 3.6, 0.3, 'metal', 0.788, { rock: { amp: 0.48, period: 7 } }],
       // shield guard and the plate behind him
       plate(-14, -74, [0, 0], [-20, -66], { w: 3.4, h: 4 }),
       // cover-runner behind a container
@@ -424,7 +453,14 @@ export const LEVELS = [
       { p: [12, 5.4, -55], patrol: [8, -55] },
       { p: [-4, 0, -68] },
       { p: [-20, 0, -66], shield: true },
-      { p: [14, 0, -66], cover: [18, -73] },
+      {
+        p: [14, 0, -66],
+        via: [
+          [13, -67],
+          [13, -73],
+        ],
+        cover: [18, -73],
+      },
       { p: [4, 0, -76], patrol: [10, -80] },
     ],
   },

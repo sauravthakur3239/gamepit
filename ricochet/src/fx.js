@@ -5,6 +5,10 @@ import { makeBulletMesh, makeWake, holeTexture, scrapeTexture, dentTexture, BULL
 const MAX_DECALS = 70;
 
 const MAX_SPARKS = 700;
+const LITTER_LIFE = 4; // seconds before chips and glass shards shrink away
+
+const down = new THREE.Raycaster();
+const DOWN = new THREE.Vector3(0, -1, 0);
 
 export class FX {
   constructor(scene) {
@@ -20,6 +24,7 @@ export class FX {
     this.sMax = new Float32Array(MAX_SPARKS);
     this.sBase = new Float32Array(MAX_SPARKS * 3);
     this.sNext = 0;
+    this.sparkT = 0; // time until the last spark has gone out
     const dot = document.createElement('canvas');
     dot.width = dot.height = 32;
     const dg = dot.getContext('2d');
@@ -45,6 +50,7 @@ export class FX {
     for (let i = 0; i < MAX_SPARKS; i++) this.sPos[i * 3 + 1] = -9999;
 
     this.debris = [];
+    this.colliders = []; // the level's solid surfaces, so parts land on whatever is really below them
     this.smokes = [];
     // soft, lumpy smoke puffs drawn as camera-facing sprites
     const smokeTex = puffTexture();
@@ -239,8 +245,35 @@ export class FX {
     this.trailPts = [];
   }
 
+  // Draw one of everything, once, in front of the camera (`render`): the graphics driver then builds every effect's
+  // shader while the level loads, not in the middle of the first shot.
+  warmUp(camera, render) {
+    const at = camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(3).add(camera.position);
+    const temp = [
+      ...Object.values(this.decalMats).map((m) => new THREE.Mesh(this.decalGeo, m)),
+      new THREE.Mesh(this.shardGeo, this.shardMat),
+      new THREE.Mesh(this.chipGeo, this.chipMat('#9d968b')),
+    ];
+    const pooled = [this.smokes, this.fireballs, this.waves, this.rings].map((pool) => pool[0].m);
+    const all = [...temp, ...pooled, this.muzzleSprites[0], this.bullet, this.trail, this.points];
+    for (const o of temp) this.scene.add(o);
+    for (const o of all) {
+      o.visible = true;
+      if (o !== this.trail && o !== this.points) o.position.copy(at);
+    }
+    render();
+    for (const o of all) o.visible = false;
+    for (const o of temp) this.scene.remove(o);
+  }
+
+  chipMat(color) {
+    return (this.chipMats[color] ||= new THREE.MeshStandardMaterial({ color, roughness: 1 }));
+  }
+
   sparks(pos, normal, count, speed, color = '#ffd27a') {
     const c = new THREE.Color(color);
+    this.points.visible = true;
+    this.sparkT = 1.35;
     for (let n = 0; n < count; n++) {
       const i = this.sNext;
       this.sNext = (this.sNext + 1) % MAX_SPARKS;
@@ -322,8 +355,7 @@ export class FX {
 
   // Concrete or wood chips knocked off a surface.
   chips(point, normal, color, n = 6) {
-    const mat =
-      this.chipMats[color] || (this.chipMats[color] = new THREE.MeshStandardMaterial({ color, roughness: 1 }));
+    const mat = this.chipMat(color);
     for (let i = 0; i < n; i++) {
       const c = new THREE.Mesh(this.chipGeo, mat);
       c.position.copy(point).addScaledVector(normal, 0.03);
@@ -405,7 +437,7 @@ export class FX {
         .clone()
         .multiplyScalar(3 + Math.random() * 6)
         .add(new THREE.Vector3((Math.random() - 0.5) * 3, Math.random() * 2, (Math.random() - 0.5) * 3));
-      this.addDebris(s, v, Math.max(0, box.min.y - 0.2)); // lands on the floor under the pane
+      this.addDebris(s, v, Math.max(0, box.min.y - 0.2), true); // lands on the floor under the pane
     }
     this.sparks(point, dir, 40, 5, '#e6f7ff');
   }
@@ -425,6 +457,7 @@ export class FX {
     }
   }
 
+  // `small`: litter that shrinks away after a few seconds.
   addDebris(mesh, v, groundY, small = false) {
     this.debris.push({
       mesh,
@@ -433,15 +466,17 @@ export class FX {
       groundY,
       rest: false,
       small,
+      age: 0,
+      scale: mesh.scale.x,
     });
   }
 
   // Environment reflections for the bullet's copper jacket (a capture of the current level).
   setEnv(tex) {
-    this.slug.material.envMap = tex;
-    this.decalMats.scrape.envMap = tex;
-    this.decalMats.dent.envMap = tex;
-    for (const m of [this.slug.material, this.decalMats.scrape, this.decalMats.dent]) m.needsUpdate = true;
+    for (const m of [this.slug.material, this.decalMats.scrape, this.decalMats.dent]) {
+      if (!m.envMap) m.needsUpdate = true; // only the first one changes the shader
+      m.envMap = tex;
+    }
   }
 
   // `cam`: the bullet cam is following this shot (show the air wake and rings).
@@ -510,8 +545,7 @@ export class FX {
     this.bulletLight.intensity = 0;
   }
 
-  update(dt) {
-    // sparks
+  updateSparks(dt) {
     for (let i = 0; i < MAX_SPARKS; i++) {
       if (this.sLife[i] <= 0) continue;
       this.sLife[i] -= dt;
@@ -535,6 +569,12 @@ export class FX {
     }
     this.points.geometry.attributes.position.needsUpdate = true;
     this.points.geometry.attributes.color.needsUpdate = true;
+    this.sparkT -= dt;
+    if (this.sparkT <= 0) this.points.visible = false;
+  }
+
+  update(dt) {
+    if (this.sparkT > 0) this.updateSparks(dt);
 
     for (const s of this.smokes) {
       if (s.life <= 0) continue;
@@ -551,15 +591,32 @@ export class FX {
       s.m.material.opacity = s.alpha * f * Math.min(1, (1 - f) * 12); // fade in quickly, out slowly
     }
 
+    let gone = false;
     for (const d of this.debris) {
+      if (d.small) {
+        d.age += dt;
+        const k = 1 - (d.age - LITTER_LIFE) / 0.6;
+        if (k <= 0) {
+          this.scene.remove(d.mesh);
+          gone = d.gone = true;
+          continue;
+        }
+        if (k < 1) d.mesh.scale.setScalar(d.scale * k);
+      }
       if (d.rest) continue;
       d.v.y -= 9.8 * dt;
       d.mesh.position.addScaledVector(d.v, dt);
       d.mesh.rotation.x += d.w.x * dt;
       d.mesh.rotation.y += d.w.y * dt;
       d.mesh.rotation.z += d.w.z * dt;
-      const floor = d.groundY + 0.08;
-      if (d.mesh.position.y < floor) {
+      if (d.mesh.position.y < d.groundY + 0.08) {
+        // flew off the edge of a roof or container? Then the floor is further down: keep falling
+        const g = d.small ? d.groundY : this.floorBelow(d.mesh.position, d.groundY);
+        if (g < d.groundY - 0.05) {
+          d.groundY = g;
+          continue;
+        }
+        const floor = d.groundY + 0.08;
         d.mesh.position.y = floor;
         d.v.y *= -0.35;
         d.v.x *= 0.6;
@@ -568,6 +625,7 @@ export class FX {
         if (d.v.lengthSq() < 0.3) d.rest = true;
       }
     }
+    if (gone) this.debris = this.debris.filter((d) => !d.gone);
 
     for (const f of this.fireballs) {
       if (!f.m.visible) continue;
@@ -617,7 +675,19 @@ export class FX {
       this.flashLight.intensity = Math.max(0, this.flashT) * 160;
     }
 
-    // trail: newest point bright, oldest dark
+    if (this.trail.visible) this.updateTrail();
+  }
+
+  // Height of the surface under a part that has dropped to `y` (0 = the ground).
+  floorBelow(p, y) {
+    down.set(new THREE.Vector3(p.x, y + 0.3, p.z), DOWN);
+    down.far = y + 1;
+    const hit = down.intersectObjects(this.colliders, false)[0];
+    return hit ? hit.point.y : 0;
+  }
+
+  // trail: newest point bright, oldest dark
+  updateTrail() {
     const n = this.trailPts.length;
     for (let i = 0; i < this.TRAIL; i++) {
       const p = this.trailPts[Math.min(i, n - 1)] || this.bullet.position;
@@ -650,6 +720,8 @@ export class FX {
     for (const w of this.waves) w.m.visible = false;
     this.debris.length = 0;
     this.sLife.fill(0);
+    this.sparkT = 0;
+    this.points.visible = false;
     for (let i = 0; i < MAX_SPARKS; i++) this.sPos[i * 3 + 1] = -9999;
     for (const s of this.smokes) {
       s.life = 0;
