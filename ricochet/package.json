@@ -11,11 +11,11 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
-    "three": "0.187.0"
+    "three": "0.188.0"
   },
   "devDependencies": {
     "esbuild": "^0.25.12",
-    "wrangler": "^4.173.1"
+    "wrangler": "^4.177.0"
   },
   "license": "MIT"
 }
