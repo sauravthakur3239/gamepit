@@ -11,10 +11,10 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
-    "ws": "^8.18.0"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
-    "wrangler": "^4.173.1"
+    "wrangler": "^4.177.0"
   },
   "license": "MIT"
 }
